@@ -43,6 +43,12 @@ if not data then return {-1} end
 if not redis.call('set',KEYS[1],ARGV[1],'NX','PX',ARGV[2]) then return {0} end
 return {1,data}`
 
+// A writer can already have revoked central authority while its local session
+// deletion is pending. Signal the active lease atomically with the record read.
+const readAfterAuthorityScript = `
+if redis.call('get',KEYS[2]) then return '' end
+return redis.call('get',KEYS[1])`
+
 // consumeScript atomically claims a one-time transaction with commands already
 // granted to the existing least-privilege BFF Redis identities.
 const consumeScript = `
@@ -94,6 +100,44 @@ func (s *store) opaque() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(data), nil
 }
 
+// read checks the authoritative Redis record without taking a write lease.
+func (s *store) read(ctx context.Context, id string, afterAuthority bool) (*session, error) {
+	if !_opaquePattern.MatchString(id) {
+		return nil, _errMissing
+	}
+	key := s.prefix + "s:" + id
+	started := time.Now()
+	var data []byte
+	var err error
+	if afterAuthority {
+		var raw string
+		raw, err = s.db.Eval(ctx, readAfterAuthorityScript, []string{key, s.prefix + "lock:" + id}).Text()
+		if err == nil && raw == "" {
+			return nil, _errBusy
+		}
+		data = []byte(raw)
+	} else {
+		data, err = s.db.Get(ctx, key).Bytes()
+	}
+	if errors.Is(err, redis.Nil) {
+		return nil, _errMissing
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, s.redisFailure("session_read", started, err)
+	}
+	var value session
+	if err := s.open(key, data, &value); err != nil {
+		return nil, err
+	}
+	if _, err := sessionDeadline(&value, s.nowTime()); err != nil {
+		return nil, err
+	}
+	return &value, nil
+}
+
 // NewRedisClient 创建独立的会话连接池，不发起网络请求；调用方负责关闭。
 func NewRedisClient(cfg Config) (*redis.Client, error) {
 	if cfg.RedisAddress == "" || cfg.RedisDB < 0 || (cfg.RedisUsername != "" && cfg.RedisPassword == "") {
@@ -102,7 +146,7 @@ func NewRedisClient(cfg Config) (*redis.Client, error) {
 	return redis.NewClient(&redis.Options{
 		Addr: cfg.RedisAddress, Username: cfg.RedisUsername, Password: cfg.RedisPassword, DB: cfg.RedisDB,
 		DialTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second,
-		MaxRetries: -1, PoolSize: 8, MaxActiveConns: 8, ContextTimeoutEnabled: true, PoolTimeout: time.Second,
+		MaxRetries: -1, PoolSize: 64, MaxActiveConns: 64, ContextTimeoutEnabled: true, PoolTimeout: time.Second,
 	}), nil
 }
 

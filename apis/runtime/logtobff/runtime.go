@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/JUXON-AI/jxpkg/identity"
-	"github.com/JUXON-AI/jxpkg/logs"
-	"github.com/JUXON-AI/jxpkg/requestid"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JUXON-AI/jxpkg/identity"
+	"github.com/JUXON-AI/jxpkg/logs"
+	"github.com/JUXON-AI/jxpkg/requestid"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -32,6 +32,10 @@ type principalKey struct{}
 type Config struct {
 	// GlobalReadFastPath opts global BFF routes into bounded, read-only session snapshots.
 	GlobalReadFastPath bool `json:"-"`
+	// RequireLiveProfileProjection lets resource-mode routes use Logto's live
+	// organization identity response with its grant-filtered display profile.
+	// Enable it only when the configured Logto supports include_profile.
+	RequireLiveProfileProjection bool `json:"-"`
 	// Endpoint 是启动登记的 Logto origin，发行者固定为其 /oidc。
 	Endpoint string `json:"endpoint"`
 	// Origin 是浏览器的固定产品 origin，用于 Host、CSRF 和回调校验。
@@ -114,6 +118,7 @@ type Runtime struct {
 	verifier        *oidc.IDTokenVerifier
 	keys            signatureVerifier
 	http            *http.Client
+	transport       *http.Transport
 	store           *store
 	ownsRedis       bool
 }
@@ -179,7 +184,22 @@ func NewWithRedis(ctx context.Context, cfg Config, redisClient *redis.Client) (*
 	if (cfg.AllowLocalHTTP && !local) || !validOrigin(cfg.Endpoint, local) || !validOrigin(cfg.Origin, local) || cfg.ClientID == "" || cfg.ClientSecret == "" || len(cfg.Scopes) == 0 || !_orgPattern.MatchString(cfg.Namespace) || !_orgPattern.MatchString(cfg.CookieName) || (strings.HasPrefix(cfg.CookieName, "__Host-") || strings.HasPrefix(cfg.CookieName, "__Secure-")) && !strings.HasPrefix(cfg.Origin, "https:") || cfg.RedisAddress == "" {
 		return nil, errors.New("invalid Logto BFF configuration")
 	}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &discoveryTransport{base: boundedTransport{http.DefaultTransport, cfg.Endpoint}, endpoint: cfg.Endpoint + "/oidc/.well-known/openid-configuration"}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || base == nil {
+		base = &http.Transport{
+			Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second, ExpectContinueTimeout: time.Second,
+		}
+	}
+	transport := base.Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost, transport.IdleConnTimeout = 256, 128, 90*time.Second
+	ready := false
+	defer func() {
+		if !ready {
+			transport.CloseIdleConnections()
+		}
+	}()
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &discoveryTransport{base: boundedTransport{transport, cfg.Endpoint}, endpoint: cfg.Endpoint + "/oidc/.well-known/openid-configuration"}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	discovery, cancel := context.WithTimeout(oidc.ClientContext(ctx, client), 10*time.Second)
 	defer cancel()
 	provider, err := oidc.NewProvider(discovery, cfg.Endpoint+"/oidc")
@@ -200,11 +220,15 @@ func NewWithRedis(ctx context.Context, cfg Config, redisClient *redis.Client) (*
 		return nil, errors.New("session store unavailable")
 	}
 
-	return &Runtime{config: cfg, http: client, verifier: provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}), keys: oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), client), metadata.JWKS), store: storage}, nil
+	ready = true
+	return &Runtime{config: cfg, http: client, transport: transport, verifier: provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}), keys: oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), client), metadata.JWKS), store: storage}, nil
 }
 
-// Close 释放 New 创建的 Redis 客户端；注入的客户端仍由应用负责关闭。
+// Close 关闭待复用的身份 HTTP 连接及 New 创建的 Redis 客户端；注入的 Redis 由应用负责关闭。
 func (a *Runtime) Close() error {
+	if a.transport != nil {
+		a.transport.CloseIdleConnections()
+	}
 	if !a.ownsRedis {
 		return nil
 	}
@@ -308,7 +332,7 @@ func classify(err error) (outcome result) {
 	return problem(503, "identity_provider_unavailable")
 }
 func (a *Runtime) accountCenter(r *http.Request, s *session) result {
-	if _, _, err := a.currentRequest(r.Context(), s); err != nil {
+	if _, _, err := a.currentRequest(r.Context(), s, false); err != nil {
 		return classify(err)
 	}
 	target := a.config.Endpoint + "/account/organizations"
@@ -329,7 +353,7 @@ func (a *Runtime) Require(scopes ...string) gin.HandlerFunc {
 			if s.Organization == "" {
 				return problem(403, "organization_selection_required")
 			}
-			user, rows, err := a.currentRequest(r.Context(), s)
+			user, rows, err := a.currentRequest(r.Context(), s, a.config.RequireLiveProfileProjection)
 			if err != nil {
 				return classify(err)
 			}

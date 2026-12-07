@@ -3,7 +3,9 @@ package logtobff
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -28,6 +30,9 @@ func TestSessionRedisSelectsConfiguredIdentityAndDatabase(t *testing.T) {
 	}
 	if opts := s.db.Options(); opts.Username != "test-app" || opts.DB != 12 {
 		t.Fatal("session Redis did not select the configured ACL identity and database")
+	}
+	if opts := s.db.Options(); opts.PoolSize != 64 || opts.MaxActiveConns != 64 || !opts.ContextTimeoutEnabled || opts.PoolTimeout != time.Second {
+		t.Fatal("session Redis connection budget or deadlines changed")
 	}
 	if s.prefix != "test-browser:" {
 		t.Fatal("session key prefix changed")
@@ -68,6 +73,10 @@ func TestInjectedSessionRedisOwnership(t *testing.T) {
 	}
 	if runtime.store.db != client {
 		t.Fatal("runtime did not use the injected Redis client")
+	}
+	if runtime.transport == nil || runtime.transport == http.DefaultTransport || runtime.transport.MaxIdleConns != 256 ||
+		runtime.transport.MaxIdleConnsPerHost != 128 || runtime.transport.IdleConnTimeout != 90*time.Second {
+		t.Fatal("runtime should own an independently tuned HTTP transport")
 	}
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)

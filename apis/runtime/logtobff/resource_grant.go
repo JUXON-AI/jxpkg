@@ -51,7 +51,7 @@ func (a *Runtime) revokeResourceGrant(ctx context.Context, id string, expected P
 		return ErrAuthorizationChanged
 	}
 	logs.DebugContext(ctx, "logtobff.Runtime.revokeResourceGrant session_revalidated")
-	_, _, currentErr := a.currentRequest(ctx, value)
+	_, _, currentErr := a.currentRequest(ctx, value, false)
 	valid := currentErr == nil && value.Subject == expected.UserID && value.Organization == expected.OrganizationID && value.Revision == expected.OrganizationRevision
 	if currentErr == nil {
 		// This route cannot send a replacement browser Cookie. The next session

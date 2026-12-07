@@ -24,7 +24,7 @@ func (a *Runtime) renewSession(r *http.Request, value *session) result {
 	}
 
 	organization, revision := value.Organization, value.Revision
-	user, rows, err := a.currentRequest(r.Context(), value)
+	user, rows, err := a.currentRequest(r.Context(), value, false)
 	if err != nil {
 		if identityErrorRevokesOrganization(err) {
 			value.Organization = ""

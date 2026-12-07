@@ -225,7 +225,7 @@ func TestSessionAcquireCanceledLateWriteReleasesOwnedLease(t *testing.T) {
 	}
 }
 
-func TestIdentityOnlyNoContentionUsesFourRedisRoundTrips(t *testing.T) {
+func TestIdentityOnlyNoContentionUsesTwoRedisReads(t *testing.T) {
 	a, f := fixtureRuntime(t, "")
 	cookie := loginFixture(t, a, f)
 	const commandLatency = 10 * time.Millisecond
@@ -239,7 +239,7 @@ func TestIdentityOnlyNoContentionUsesFourRedisRoundTrips(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("session reuse HTTP %d", response.Code)
 	}
-	assertRedisCommands(t, commands, []string{"eval", "eval", "eval", "eval"})
+	assertRedisCommands(t, commands, []string{"get", "eval"})
 }
 
 func TestSessionLeaseOwnerFencesCommitAndRelease(t *testing.T) {

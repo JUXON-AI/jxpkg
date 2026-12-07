@@ -2,6 +2,7 @@ package logtobff
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/JUXON-AI/jxpkg/logs"
 	"github.com/logto-io/go/v2/client"
+	"github.com/logto-io/go/v2/core"
 )
 
 // prepareIdentity proves the subject and rotates tokens under the fenced lease.
@@ -70,6 +72,32 @@ func (*beginIdentityError) Error() string { return "authentication session begin
 
 // Unwrap preserves the caller's errors.Is and errors.As contracts.
 func (e *beginIdentityError) Unwrap() error { return e.cause }
+
+// beginReadIdentity uses a credential with enough lifetime for the entire
+// online check. Only the leased path can refresh or remove stored credentials.
+func (a *Runtime) beginReadIdentity(ctx context.Context, id string) (*session, error) {
+	if a.globalAuthority != nil {
+		return a.beginIdentity(ctx, id)
+	}
+	started := time.Now()
+	value, err := a.store.read(ctx, id, false)
+	recordIdentityPhase(ctx, "bff.begin.read", started)
+	if err != nil {
+		return nil, &beginIdentityError{phase: _beginIdentityAcquire, cause: err}
+	}
+	// This is the SDK v2 cache key for the token with no resource or organization.
+	var tokens map[string]client.AccessToken
+	if json.Unmarshal([]byte(value.SDK[client.StorageKeyAccessTokenMap]), &tokens) == nil {
+		token := tokens["@"]
+		if token.Token != "" && token.ExpiresAt > time.Now().Add(2*_authenticationTimeout).Unix() {
+			claims, err := core.DecodeIdToken(value.SDK[client.StorageKeyIdToken])
+			if err == nil && claims.Sub != "" && claims.Sub == value.Subject {
+				return value, nil
+			}
+		}
+	}
+	return a.beginIdentity(ctx, id)
+}
 
 // beginIdentity 在短租约内持久化凭据轮换，随后释放租约供普通请求并行在线复核。
 func (a *Runtime) beginIdentity(ctx context.Context, id string) (*session, error) {
@@ -150,6 +178,29 @@ func (a *Runtime) finishIdentity(ctx context.Context, id, nextID string, before,
 	return nil
 }
 
+// finishReadIdentity verifies the latest local authority after the online
+// check. A logout or organization switch committed during it must win.
+func (a *Runtime) finishReadIdentity(ctx context.Context, id, nextID string, before, value *session, remove bool) error {
+	if a.globalAuthority != nil || remove || id != nextID || value.Organization != before.Organization ||
+		value.Revision != before.Revision || value.CSRF != before.CSRF || !value.IdleUntil.Equal(before.IdleUntil) {
+		return a.finishIdentity(ctx, id, nextID, before, value, remove)
+	}
+	started := time.Now()
+	current, err := a.store.read(ctx, id, true)
+	recordIdentityPhase(ctx, "bff.finish.read", started)
+	if errors.Is(err, _errBusy) {
+		return a.finishIdentity(ctx, id, nextID, before, value, remove)
+	}
+	if err != nil {
+		return err
+	}
+	if err := mergeIdentityUpdate(current, before, value, a.store.nowTime()); err != nil {
+		return err
+	}
+	value.IdleUntil, value.Until = current.IdleUntil, current.Until
+	return nil
+}
+
 func identityUpdateConflict() error {
 	return &accessError{status: 409, code: "organization_identity_changed"}
 }
@@ -207,7 +258,7 @@ func (a *Runtime) withReadSession(next sessionHandler, authorized ...http.Handle
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), _authenticationTimeout)
 		defer cancel()
-		value, err := a.beginIdentity(ctx, cookie.Value)
+		value, err := a.beginReadIdentity(ctx, cookie.Value)
 		if err != nil {
 			outcome := classify(err)
 			if a.config.APIResource == "" {
@@ -251,7 +302,7 @@ func (a *Runtime) withReadSession(next sessionHandler, authorized ...http.Handle
 				return
 			}
 		}
-		if err := a.finishIdentity(ctx, cookie.Value, nextID, &before, value, outcome.remove); err != nil {
+		if err := a.finishReadIdentity(ctx, cookie.Value, nextID, &before, value, outcome.remove); err != nil {
 			failed := classify(err)
 			fail(w, r, failed.status, "session_changed_or_unavailable", err)
 			return
@@ -297,7 +348,7 @@ func (a *Runtime) revalidateIdentity(ctx context.Context, id string, expected Pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, _authenticationTimeout)
 	defer cancel()
-	value, err := a.beginIdentity(ctx, id)
+	value, err := a.beginReadIdentity(ctx, id)
 	if err != nil {
 		status := classify(err).status
 		if status == 401 || status == 403 || status == 409 {
@@ -309,14 +360,14 @@ func (a *Runtime) revalidateIdentity(ctx context.Context, id string, expected Pr
 	if value.Subject != expected.UserID || value.Organization != expected.OrganizationID || value.Revision != expected.OrganizationRevision {
 		return ErrAuthorizationChanged
 	}
-	_, _, err = a.currentRequest(ctx, value)
+	_, _, err = a.currentRequest(ctx, value, false)
 	valid := value.Organization == expected.OrganizationID && value.Revision == expected.OrganizationRevision
 	outcome := classify(err)
 	if err == nil {
 		// 敏感结果路径无法发送新 Cookie，留给下一次 session 请求采纳中央新身份。
 		value.Organization, value.Revision = before.Organization, before.Revision
 	}
-	if commitErr := a.finishIdentity(ctx, id, id, &before, value, err != nil && outcome.status == 401); commitErr != nil {
+	if commitErr := a.finishReadIdentity(ctx, id, id, &before, value, err != nil && outcome.status == 401); commitErr != nil {
 		status := classify(commitErr).status
 		if status == 401 || status == 403 || status == 409 {
 			return ErrAuthorizationChanged

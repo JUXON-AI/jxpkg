@@ -282,7 +282,7 @@ func (a *Runtime) callback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, _, err := a.currentRequest(r.Context(), value); err != nil {
+	if _, _, err := a.currentRequest(r.Context(), value, false); err != nil {
 		outcome := classify(err)
 		fail(w, r, outcome.status, "organization_identity_unavailable")
 		return
@@ -460,7 +460,7 @@ func contains(rows []organization, id string) bool {
 	}
 	return false
 }
-func (a *Runtime) currentRequest(ctx context.Context, value *session) (profile, []organization, error) {
+func (a *Runtime) currentRequest(ctx context.Context, value *session, liveProfileProjection bool) (profile, []organization, error) {
 	if a.globalAuthority != nil {
 		user, _, err := a.globalCurrent(ctx, value)
 		return user, nil, err
@@ -470,7 +470,7 @@ func (a *Runtime) currentRequest(ctx context.Context, value *session) (profile, 
 		rows []organization
 		err  error
 	)
-	if a.config.APIResource == "" {
+	if a.config.APIResource == "" || liveProfileProjection {
 		user, rows, err = a.organizations(ctx, value, true /* includeProfile */)
 	} else {
 		user, err = a.refresh(ctx, value)
@@ -508,7 +508,7 @@ func (a *Runtime) sessionView(r *http.Request, value *session) result {
 	if a.globalAuthority != nil {
 		return a.globalSessionView(r, value)
 	}
-	user, rows, err := a.currentRequest(r.Context(), value)
+	user, rows, err := a.currentRequest(r.Context(), value, false)
 	if err != nil {
 		return classify(err)
 	}

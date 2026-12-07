@@ -101,6 +101,78 @@ func TestIdentityOnlyWarmSessionUsesOneOnlineRequestAndRejectsScopes(t *testing.
 	}
 }
 
+func TestIdentityOnlyWarmRequireReadsWithoutWritingSession(t *testing.T) {
+	a, authority := fixtureRuntime(t, "")
+	cookie := loginFixture(t, a, authority)
+	stored := renewalReadSession(t, a, cookie)
+	ctx := context.Background()
+	key := a.store.prefix + "s:" + cookie.Value
+	before, err := a.store.db.Get(ctx, key).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	redisAudit := &redisProcessAudit{}
+	a.store.db.AddHook(redisAudit)
+	hits := 0
+	router := gin.New()
+	router.POST("/protected", a.Require(), func(c *gin.Context) {
+		if p, ok := FromContext(c.Request.Context()); !ok || p.UserID != stored.Subject || p.OrganizationRevision != stored.Revision {
+			t.Error("warm authorization lost its current principal")
+		}
+		hits++
+		c.Status(http.StatusNoContent)
+	})
+	request := func(edit func(*http.Request)) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, a.config.Origin+"/protected", nil)
+		r.AddCookie(cookie)
+		r.Header.Set("Origin", a.config.Origin)
+		r.Header.Set("X-CSRF-Token", stored.CSRF)
+		r.Header.Set("X-Organization-ID", stored.Organization)
+		r.Header.Set("X-Organization-Revision", stored.Revision)
+		if edit != nil {
+			edit(r)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+	liveCalls := authority.profileRequests.Load()
+	if response := request(nil); response.Code != http.StatusNoContent || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("warm protected request returned HTTP %d or changed its cookie", response.Code)
+	}
+	assertRedisCommands(t, redisAudit.commands(), []string{"get", "eval"})
+	if hits != 1 || authority.profileRequests.Load() != liveCalls+1 {
+		t.Fatal("protected request skipped its online check")
+	}
+	after, err := a.store.db.Get(ctx, key).Result()
+	if err != nil || after != before {
+		t.Fatal("warm protected request re-encrypted or changed the session")
+	}
+	for _, test := range []struct {
+		name string
+		edit func(*http.Request)
+		want int
+	}{
+		{"host", func(r *http.Request) { r.Host = "untrusted.invalid" }, 403},
+		{"origin", func(r *http.Request) { r.Header.Set("Origin", "https://untrusted.invalid") }, 403},
+		{"csrf", func(r *http.Request) { r.Header.Set("X-CSRF-Token", "wrong") }, 403},
+		{"bearer", func(r *http.Request) { r.Header.Set("Authorization", "Bearer synthetic") }, 400},
+		{"cookie", func(r *http.Request) { r.AddCookie(cookie) }, 401},
+		{"organization", func(r *http.Request) { r.Header.Set("X-Organization-ID", "wrong") }, 409},
+		{"revision", func(r *http.Request) { r.Header.Set("X-Organization-Revision", "2") }, 409},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := request(test.edit).Code; got != test.want || hits != 1 {
+				t.Fatalf("invalid protected request returned HTTP %d, want %d with no dispatch", got, test.want)
+			}
+		})
+	}
+	authority.denied = true
+	if got := request(nil).Code; got != http.StatusForbidden || hits != 1 {
+		t.Fatalf("online revocation returned HTTP %d or dispatched", got)
+	}
+}
+
 func TestIdentityOnlyParallelRefreshOccursOnce(t *testing.T) {
 	a, f := fixtureRuntime(t, "")
 	cookie := loginFixture(t, a, f)
@@ -116,7 +188,7 @@ func TestIdentityOnlyParallelRefreshOccursOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key, token := range tokens {
-		token.ExpiresAt = time.Now().Add(-time.Minute).Unix()
+		token.ExpiresAt = time.Now().Add(_authenticationTimeout / 2).Unix()
 		tokens[key] = token
 	}
 	encoded, err := json.Marshal(tokens)
@@ -270,7 +342,7 @@ func TestCurrentRequestOnlyClearsAuthorityForRealRevocation(t *testing.T) {
 			tt.prepare(f)
 			a := identityAuthorityRuntime(endpoint)
 			value := identityAuthorityFixture()
-			_, _, err := a.currentRequest(context.Background(), value)
+			_, _, err := a.currentRequest(context.Background(), value, false)
 			if err == nil || classify(err).status != tt.status {
 				t.Fatalf("current request error = %v", err)
 			}
@@ -339,7 +411,7 @@ func TestTemporaryOrganizationReadDoesNotTurnSiblingIntoIdentityChange(t *testin
 	stored := renewalClone(t, before)
 	failedValue, successfulValue := renewalClone(t, before), renewalClone(t, before)
 	go func() {
-		_, _, err := a.currentRequest(context.Background(), failedValue)
+		_, _, err := a.currentRequest(context.Background(), failedValue, false)
 		failedRead <- readResult{value: failedValue, err: err}
 	}()
 	select {
@@ -348,7 +420,7 @@ func TestTemporaryOrganizationReadDoesNotTurnSiblingIntoIdentityChange(t *testin
 		t.Fatal("temporary identity read did not reach the authority")
 	}
 	go func() {
-		_, _, err := a.currentRequest(context.Background(), successfulValue)
+		_, _, err := a.currentRequest(context.Background(), successfulValue, false)
 		successfulRead <- readResult{value: successfulValue, err: err}
 	}()
 	select {

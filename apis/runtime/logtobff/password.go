@@ -113,7 +113,7 @@ func (a *Runtime) changePassword(r *http.Request, value *session) result {
 		strings.ContainsAny(returnTo, "\\\r\n") || parsed.IsAbs() || parsed.Host != "" || parsed.RawQuery != "" || parsed.ForceQuery || strings.ContainsAny(parsed.Fragment, "?&") {
 		return problem(http.StatusBadRequest, "return_to_invalid")
 	}
-	if _, _, err := a.currentRequest(r.Context(), value); err != nil {
+	if _, _, err := a.currentRequest(r.Context(), value, false); err != nil {
 		return classify(err)
 	}
 	query := url.Values{

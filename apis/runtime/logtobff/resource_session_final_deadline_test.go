@@ -3,10 +3,10 @@ package logtobff
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,12 +24,18 @@ type finalDeadlineFixture struct {
 	old     *session
 }
 
-// finalDeadlineCommitHook advances the fixture clock only after the route's
-// third successful fenced commit: preparation, issuance, then final adoption.
-type finalDeadlineCommitHook struct {
-	clock   *atomic.Int64
-	after   time.Time
-	commits atomic.Int64
+// finalDeadlineReadHook advances the fixture clock after the final Redis read
+// succeeds, before authorization can adopt the returned deadline.
+type finalDeadlineReadHook struct {
+	clock *atomic.Int64
+	after time.Time
+	reads atomic.Int64
+}
+
+type logoutCommitGate struct {
+	centerRevoked chan struct{}
+	finalRead     chan struct{}
+	allowCommit   chan struct{}
 }
 
 // renewalDuringVerificationKeys preserves real signature verification and runs
@@ -40,16 +46,63 @@ type renewalDuringVerificationKeys struct {
 	entered atomic.Bool
 }
 
-// TestResourceSessionRejectsIdleExpiryAfterFinalCommit rejects an unpublished
-// session view when the idle deadline passes after its final Redis commit.
-func TestResourceSessionRejectsIdleExpiryAfterFinalCommit(t *testing.T) {
+// TestResourceSessionRejectsIdleExpiryAfterFinalRead rejects an unpublished
+// session view when the idle deadline passes during its final Redis read.
+func TestResourceSessionRejectsIdleExpiryAfterFinalRead(t *testing.T) {
 	assertFinalDeadlineRejection(t, "session")
 }
 
-// TestResourceRequireRejectsIdleExpiryAfterFinalCommit keeps the protected
-// handler unreachable when the idle deadline passes after its final commit.
-func TestResourceRequireRejectsIdleExpiryAfterFinalCommit(t *testing.T) {
+// TestResourceRequireRejectsIdleExpiryAfterFinalRead keeps the protected
+// handler unreachable when the idle deadline passes during its final read.
+func TestResourceRequireRejectsIdleExpiryAfterFinalRead(t *testing.T) {
 	assertFinalDeadlineRejection(t, "protected")
+}
+
+func TestResourceRequireWaitsForLogoutCommitAfterCentralRevocation(t *testing.T) {
+	fixture := newFinalDeadlineFixture(t)
+	gate := &logoutCommitGate{centerRevoked: make(chan struct{}), finalRead: make(chan struct{}), allowCommit: make(chan struct{})}
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(gate.allowCommit) }) }
+	defer unblock()
+	fixture.runtime.store.db.AddHook(gate)
+	logout := make(chan int, 1)
+	fixture.runtime.keys = &renewalDuringVerificationKeys{base: fixture.runtime.keys, renew: func() {
+		// This verification follows successful online authority and resource mint.
+		go func() {
+			logout <- callAuth(fixture.runtime, http.MethodPost, "/auth/logout", "", fixture.cookie, fixture.old.CSRF).Code
+		}()
+		select {
+		case <-gate.centerRevoked:
+		case <-time.After(3 * time.Second):
+			return
+		}
+	}}
+	protected := make(chan renewalRaceResult, 1)
+	go func() { protected <- fixture.request("protected") }()
+	select {
+	case <-gate.finalRead:
+	case result := <-protected:
+		t.Fatalf("protected route returned before the pending logout committed: HTTP %d", result.response.Code)
+	case <-time.After(4 * time.Second):
+		t.Fatal("protected route did not read Redis while the logout commit was pending")
+	}
+	unblock()
+	select {
+	case got := <-logout:
+		if got != http.StatusOK {
+			t.Fatalf("logout HTTP %d, want 200", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("logout did not complete")
+	}
+	select {
+	case result := <-protected:
+		if result.response.Code != http.StatusUnauthorized || result.businessCalls != 0 {
+			t.Fatalf("revoked session received protected HTTP %d or reached business logic", result.response.Code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("protected request did not finish after logout")
+	}
 }
 
 // TestResourceRequireKeepsRenewalDuringSignatureVerification covers a renewal
@@ -120,12 +173,12 @@ func assertFinalDeadlineRejection(t *testing.T, route string) {
 	t.Helper()
 	var (
 		fixture = newFinalDeadlineFixture(t)
-		hook    = &finalDeadlineCommitHook{clock: &fixture.clock, after: fixture.old.IdleUntil.Add(time.Second)}
+		hook    = &finalDeadlineReadHook{clock: &fixture.clock, after: fixture.old.IdleUntil.Add(time.Second)}
 	)
 	fixture.runtime.store.db.AddHook(hook)
 	observation := fixture.request(route)
-	if hook.commits.Load() != 3 || fixture.clock.Load() != hook.after.UnixNano() {
-		t.Fatalf("final-deadline route completed %d fenced commits, want exactly three before clock advance", hook.commits.Load())
+	if hook.reads.Load() != 1 || fixture.clock.Load() != hook.after.UnixNano() {
+		t.Fatalf("final-deadline route completed %d final Redis reads, want exactly one before clock advance", hook.reads.Load())
 	}
 	if observation.response.Code != http.StatusUnauthorized || len(observation.response.Result().Cookies()) != 0 || observation.businessCalls != 0 || observation.principalOK || observation.principal.ExpiresAt != 0 {
 		t.Fatalf("expired final result HTTP %d, cookie changes %d, business calls %d, principal=%t; want 401/0/0/false", observation.response.Code, len(observation.response.Result().Cookies()), observation.businessCalls, observation.principalOK)
@@ -166,40 +219,55 @@ func (f *finalDeadlineFixture) request(route string) renewalRaceResult {
 }
 
 // DialHook preserves the fixture client's existing connection hooks.
-func (*finalDeadlineCommitHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (*finalDeadlineReadHook) DialHook(next redis.DialHook) redis.DialHook { return next }
 
 // ProcessPipelineHook preserves the fixture client's existing pipeline hooks.
-func (*finalDeadlineCommitHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+func (*finalDeadlineReadHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return next
 }
 
-// ProcessHook observes the commit script and successful result before changing
-// time; it never inspects Redis keys, serialized sessions or command formatting.
-func (h *finalDeadlineCommitHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+// ProcessHook observes successful reads without inspecting private session data.
+func (h *finalDeadlineReadHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
 		if err := next(ctx, command); err != nil {
 			return err
 		}
 		args := command.Args()
-		if command.Name() != "eval" || len(args) < 2 {
-			return nil
-		}
-		script, ok := args[1].(string)
-		if !ok || !strings.Contains(script, "if ARGV[5]=='1' then") {
-			return nil
-		}
-		result, ok := command.(*redis.Cmd)
-		if !ok {
-			return errors.New("synthetic final commit command type invalid")
-		}
-		code, err := result.Int()
-		if err != nil {
-			return err
-		}
-		if code == 1 && h.commits.Add(1) == 3 {
+		if command.Name() == "eval" && len(args) > 1 && args[1] == readAfterAuthorityScript && h.reads.Add(1) == 1 {
 			h.clock.Store(h.after.UnixNano())
 		}
 		return nil
+	}
+}
+
+func (*logoutCommitGate) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (*logoutCommitGate) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+// ProcessHook pauses the local delete after the real logout handler receives
+// central success. It only inspects the fixed Lua source and removal flag.
+func (g *logoutCommitGate) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, command redis.Cmder) error {
+		args := command.Args()
+		if command.Name() == "eval" && len(args) > 1 {
+			script, _ := args[1].(string)
+			if script == readAfterAuthorityScript {
+				err := next(ctx, command)
+				close(g.finalRead)
+				return err
+			}
+			if strings.Contains(script, "if ARGV[5]=='1' then") && args[len(args)-1] == "1" {
+				close(g.centerRevoked)
+				select {
+				case <-g.allowCommit:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+		return next(ctx, command)
 	}
 }
 

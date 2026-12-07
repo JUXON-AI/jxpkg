@@ -187,6 +187,47 @@ func TestResourceReadRejectsScopeRevocationDuringOnlineCheck(t *testing.T) {
 	pending.finish(t, http.StatusForbidden)
 }
 
+func TestResourceRequireLiveProfileStillMintsCurrentScopes(t *testing.T) {
+	a, authority := fixtureRuntime(t)
+	a.config.RequireLiveProfileProjection = true
+	cookie := loginFixture(t, a, authority)
+	stored := renewalReadSession(t, a, cookie)
+	hits := 0
+	router := gin.New()
+	router.POST("/protected", a.Require("manage:credits"), func(c *gin.Context) {
+		p, ok := FromContext(c.Request.Context())
+		if !ok || p.Username != "user-one" || p.OrganizationName != "Company One" || !slices.Contains(p.Permissions, "manage:credits") {
+			t.Error("live resource route lost verified display or scope")
+		}
+		hits++
+		c.Status(http.StatusNoContent)
+	})
+	call := func() int {
+		r := httptest.NewRequest(http.MethodPost, a.config.Origin+"/protected", nil)
+		r.AddCookie(cookie)
+		r.Header.Set("Origin", a.config.Origin)
+		r.Header.Set("X-CSRF-Token", stored.CSRF)
+		r.Header.Set("X-Organization-ID", stored.Organization)
+		r.Header.Set("X-Organization-Revision", stored.Revision)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w.Code
+	}
+	userinfo, profiles, refreshes := authority.userInfoCalls.Load(), authority.profileRequests.Load(), authority.refreshes
+	if status := call(); status != http.StatusNoContent || hits != 1 || authority.userInfoCalls.Load() != userinfo ||
+		authority.profileRequests.Load() != profiles+1 || authority.refreshes != refreshes+1 {
+		t.Fatalf("resource route did not use one live profile and one fresh mint: HTTP %d", status)
+	}
+	authority.readOnly = true
+	if status := call(); status != http.StatusForbidden || hits != 1 || authority.refreshes != refreshes+2 {
+		t.Fatalf("resource route reused a withdrawn scope: HTTP %d", status)
+	}
+	authority.denied = true
+	if status := call(); status != http.StatusForbidden || hits != 1 || authority.refreshes != refreshes+2 {
+		t.Fatalf("resource route ignored current organization revocation: HTTP %d", status)
+	}
+}
+
 // TestResourceReadRejectsStaleFailureAfterSDKRefresh preserves a newer SDK after a late identity failure.
 func TestResourceReadRejectsStaleFailureAfterSDKRefresh(t *testing.T) {
 	var (

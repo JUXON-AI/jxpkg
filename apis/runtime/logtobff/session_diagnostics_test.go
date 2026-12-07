@@ -69,6 +69,10 @@ func assertSessionRedisFailureDiagnostic(t *testing.T, resource, reason string) 
 		t.Fatalf("changed rejection contract: status=%d body=%s", w.Code, w.Body.String())
 	}
 	entries := readSessionDiagnostics(t, path, sessionID, s.prefix+"s:"+sessionID, s.prefix+"lock:"+sessionID)
+	wantOperation, wantReleased := "session_read", 0
+	if resource != "" {
+		wantOperation, wantReleased = "lease_acquire", 1
+	}
 	rejected, released := 0, 0
 	for _, entry := range entries {
 		if entry["msg"] == "logtobff.session_lease.release_failed" {
@@ -83,7 +87,7 @@ func assertSessionRedisFailureDiagnostic(t *testing.T, resource, reason string) 
 		rejected++
 		for key, want := range map[string]any{
 			"request_id": "redis-failure-request", "reason": reason,
-			"dependency": "redis", "redis_operation": "lease_acquire",
+			"dependency": "redis", "redis_operation": wantOperation,
 			"failure_kind": "connection_refused", "network_operation": "dial",
 			"status": float64(503), "pool_total_conns": float64(0),
 		} {
@@ -92,8 +96,8 @@ func assertSessionRedisFailureDiagnostic(t *testing.T, resource, reason string) 
 			}
 		}
 	}
-	if rejected != 1 || released != 1 {
-		t.Fatalf("rejection entries=%d cleanup entries=%d, want1 each", rejected, released)
+	if rejected != 1 || released != wantReleased {
+		t.Fatalf("rejection entries=%d cleanup entries=%d, want 1/%d", rejected, released, wantReleased)
 	}
 	// 提交也必须保留错误链和失败快照，不能只覆盖获取租约。
 	err = s.commit(ctx, testOpaque(t), testOpaque(t), testOpaque(t), renewalPolicySession(time.Now()), false)
