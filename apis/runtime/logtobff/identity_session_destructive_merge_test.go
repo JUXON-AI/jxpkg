@@ -11,6 +11,51 @@ import (
 	"github.com/logto-io/go/v2/client"
 )
 
+func TestWarmIdentityReadRejectsConcurrentSessionChange(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		remove bool
+		status int
+	}{
+		{name: "logout", remove: true, status: http.StatusUnauthorized},
+		{name: "organization revision", status: http.StatusConflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, authority := fixtureRuntime(t, "")
+			cookie := loginFixture(t, a, authority)
+			entered, release := blockAuthorityPath(t, a, "/api/my-account/organization-identity")
+			defer close(release)
+			result := make(chan int, 1)
+			go func() { result <- callAuth(a, http.MethodGet, "/auth/session", "", cookie, "").Code }()
+			waitForAuthority(t, entered)
+			ctx := context.Background()
+			value, owner, err := a.store.acquire(ctx, cookie.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value.Revision = "2"
+			if err := a.store.commit(ctx, cookie.Value, owner, cookie.Value, value, test.remove); err != nil {
+				t.Fatal(err)
+			}
+			// The provider still returns the earlier result. The final Redis GET
+			// must see the intervening local commit before publishing it.
+			select {
+			case release <- struct{}{}:
+			case <-time.After(3 * time.Second):
+				t.Fatal("paused authority request did not unblock")
+			}
+			select {
+			case got := <-result:
+				if got != test.status {
+					t.Fatalf("session changed during online check: HTTP %d, want %d", got, test.status)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("session read did not return after concurrent change")
+			}
+		})
+	}
+}
+
 func TestDelayedIdentity401CannotRemoveConcurrentSDK(t *testing.T) {
 	a, f := fixtureRuntime(t, "")
 	cookie := loginFixture(t, a, f)

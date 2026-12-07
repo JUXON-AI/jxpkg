@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/logto-io/go/v2/client"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -36,7 +37,7 @@ func TestReadBeginInvalidKeepsWireContract(t *testing.T) {
 // TestReadBeginStoreFailureKeepsWireContract verifies acquisition failures preserve the original store error.
 func TestReadBeginStoreFailureKeepsWireContract(t *testing.T) {
 	runReadBeginRoutes(t, func(t *testing.T, a *Runtime, cookie *http.Cookie, original *session, route string) {
-		a.store.db.AddHook(&readBeginFailureHook{failAt: 1})
+		a.store.db.AddHook(&readBeginFailureHook{command: "get", failAt: 1})
 		response := callReadBeginRoute(t, a, cookie, original.CSRF, route)
 		assertReadBeginResponse(t, a, response, http.StatusServiceUnavailable, "session_store_unavailable", false /* clearResource */)
 	})
@@ -63,7 +64,9 @@ func TestReadBeginPreparationRejectionOwnsCookie(t *testing.T) {
 // TestReadBeginCommitFailureKeepsWireContract verifies an uncertain resource commit remains a non-revoking 503.
 func TestReadBeginCommitFailureKeepsWireContract(t *testing.T) {
 	runReadBeginRoutes(t, func(t *testing.T, a *Runtime, cookie *http.Cookie, original *session, route string) {
-		a.store.db.AddHook(&readBeginFailureHook{failAt: 2})
+		delete(original.SDK, client.StorageKeyAccessTokenMap)
+		storeReadBeginSession(t, a, cookie, original)
+		a.store.db.AddHook(&readBeginFailureHook{command: "eval", failAt: 2})
 		response := callReadBeginRoute(t, a, cookie, original.CSRF, route)
 		assertReadBeginResponse(t, a, response, http.StatusServiceUnavailable, "session_commit_failed", false /* clearResource */)
 	})
@@ -172,11 +175,12 @@ func callReadBeginRoute(t *testing.T, a *Runtime, cookie *http.Cookie, csrf, rou
 	return response
 }
 
-// readBeginFailureHook rejects one selected EVAL in the owned Redis fixture.
+// readBeginFailureHook rejects one selected operation in the owned Redis fixture.
 // No provider, credentials or external database are involved.
 type readBeginFailureHook struct {
-	failAt int64
-	calls  atomic.Int64
+	command string
+	failAt  int64
+	calls   atomic.Int64
 }
 
 // DialHook preserves the fixture client's connection hook chain.
@@ -191,7 +195,7 @@ func (*readBeginFailureHook) ProcessPipelineHook(next redis.ProcessPipelineHook)
 // and subsequent inspection available to the assertion.
 func (h *readBeginFailureHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
-		if command.Name() == "eval" && h.calls.Add(1) == h.failAt {
+		if command.Name() == h.command && h.calls.Add(1) == h.failAt {
 			return errors.New("synthetic begin session store failure")
 		}
 		return next(ctx, command)

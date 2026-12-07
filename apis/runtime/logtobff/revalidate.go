@@ -69,7 +69,7 @@ func (a *Runtime) revalidate(ctx context.Context, id string, expected Principal,
 	originalOrganization, originalRevision := value.Organization, value.Revision
 	valid := value.Subject == expected.UserID && value.Organization == expected.OrganizationID && value.Revision == expected.OrganizationRevision
 	if valid {
-		_, _, err = a.currentRequest(ctx, value)
+		_, _, err = a.currentRequest(ctx, value, false)
 		valid = valid && value.Organization == expected.OrganizationID && value.Revision == expected.OrganizationRevision
 		if err == nil {
 			var claims *signedClaims
