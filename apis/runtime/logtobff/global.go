@@ -305,7 +305,9 @@ func (a *Runtime) finishGlobalLogin(w http.ResponseWriter, r *http.Request, tx t
 		return
 	}
 	now := a.store.nowTime()
-	value := &session{SDK: tx.SDK, Subject: subject, CSRF: csrf, Until: now.Add(sessionIdleLifetime), PolicyVersion: sessionPolicyVersion, AuthenticatedAt: now, IdleUntil: now.Add(sessionIdleLifetime), AbsoluteUntil: now.Add(sessionAbsoluteLifetime)}
+	absolute := now.Add(sessionAbsoluteLifetime)
+	idle := a.nextSessionIdle(now, absolute)
+	value := &session{SDK: tx.SDK, Subject: subject, CSRF: csrf, Until: idle, PolicyVersion: sessionPolicyVersion, AuthenticatedAt: now, IdleUntil: idle, AbsoluteUntil: absolute}
 	var started time.Time
 	if a.config.GlobalReadFastPath {
 		started, err = a.store.db.Time(r.Context()).Result()
@@ -378,7 +380,7 @@ func (a *Runtime) renewGlobalSessionWithProof(r *http.Request, value *session, p
 	if len(r.Header.Values("X-Authority-Epoch")) != 1 || r.Header.Get("X-Authority-Epoch") != principal.OrganizationRevision {
 		return problem(409, "authority_changed")
 	}
-	value.IdleUntil = nextSessionIdle(a.store.nowTime(), value.AbsoluteUntil)
+	value.IdleUntil = a.nextSessionIdle(a.store.nowTime(), value.AbsoluteUntil)
 	value.Until = value.IdleUntil
 	deadline, err := sessionDeadline(value, a.store.nowTime())
 	if err != nil {

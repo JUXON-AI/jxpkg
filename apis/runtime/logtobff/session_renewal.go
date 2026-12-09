@@ -47,7 +47,7 @@ func (a *Runtime) renewSession(r *http.Request, value *session) result {
 
 	originalIdle, originalUntil := value.IdleUntil, value.Until
 	now := a.store.nowTime()
-	value.IdleUntil = nextSessionIdle(now, value.AbsoluteUntil)
+	value.IdleUntil = a.nextSessionIdle(now, value.AbsoluteUntil)
 	value.Until = value.IdleUntil
 	data, err := a.sessionViewData(r.Context(), value, user, rows)
 	if err != nil {
