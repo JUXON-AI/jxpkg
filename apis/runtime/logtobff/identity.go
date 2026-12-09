@@ -263,17 +263,19 @@ func (a *Runtime) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.store.nowTime()
+	absolute := now.Add(sessionAbsoluteLifetime)
+	idle := a.nextSessionIdle(now, absolute)
 	value := &session{
 		SDK:             tx.SDK,
 		Subject:         verified.Subject,
 		Organization:    identity.OrganizationID,
 		Revision:        identity.Revision,
 		CSRF:            csrf,
-		Until:           now.Add(sessionIdleLifetime),
+		Until:           idle,
 		PolicyVersion:   sessionPolicyVersion,
 		AuthenticatedAt: now,
-		IdleUntil:       now.Add(sessionIdleLifetime),
-		AbsoluteUntil:   now.Add(sessionAbsoluteLifetime),
+		IdleUntil:       idle,
+		AbsoluteUntil:   absolute,
 	}
 	if a.config.APIResource == "" {
 		if err := a.prepareIdentity(r.Context(), value); err != nil {

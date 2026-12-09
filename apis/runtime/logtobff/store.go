@@ -200,9 +200,9 @@ func sessionDeadline(value *session, now time.Time) (time.Time, error) {
 	return deadline, nil
 }
 
-func nextSessionIdle(now, absolute time.Time) time.Time {
+func (a *Runtime) nextSessionIdle(now, absolute time.Time) time.Time {
 	next := now.Add(sessionIdleLifetime)
-	if next.After(absolute) {
+	if a.config.KeepSessionUntilAbsoluteExpiry || next.After(absolute) {
 		return absolute
 	}
 	return next

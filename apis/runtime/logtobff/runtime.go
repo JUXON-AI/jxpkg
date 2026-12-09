@@ -30,6 +30,9 @@ type principalKey struct{}
 
 // Config 由应用启动时显式提供；密钥不得返回浏览器或写入日志。
 type Config struct {
+	// KeepSessionUntilAbsoluteExpiry skips the shorter idle deadline while retaining
+	// the seven-day limit and online identity verification.
+	KeepSessionUntilAbsoluteExpiry bool `json:"-"`
 	// GlobalReadFastPath opts global BFF routes into bounded, read-only session snapshots.
 	GlobalReadFastPath bool `json:"-"`
 	// RequireLiveProfileProjection lets resource-mode routes use Logto's live

@@ -323,27 +323,31 @@ func TestLateInvalidResponseCannotClearNewV2SessionCookie(t *testing.T) {
 
 func TestSessionRenewalInitializationAndGetReadOnly(t *testing.T) {
 	for _, testCase := range []struct {
-		name     string
-		resource []string
+		name        string
+		resource    []string
+		idle        time.Duration
+		keepSession bool
 	}{
-		{name: "identity-only", resource: []string{""}},
-		{name: "resource", resource: nil},
+		{name: "identity-only", resource: []string{""}, idle: sessionIdleLifetime},
+		{name: "resource", idle: sessionIdleLifetime},
+		{name: "resource-retained", idle: sessionAbsoluteLifetime, keepSession: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			a, f := fixtureRuntime(t, testCase.resource...)
+			a.config.KeepSessionUntilAbsoluteExpiry = testCase.keepSession
 			cookie := loginFixture(t, a, f)
 			value := renewalReadSession(t, a, cookie)
 			if value.PolicyVersion != sessionPolicyVersion || value.AuthenticatedAt.IsZero() {
 				t.Fatalf("new session policy missing: %#v", value)
 			}
-			if value.IdleUntil.Sub(value.AuthenticatedAt) != sessionIdleLifetime || value.AbsoluteUntil.Sub(value.AuthenticatedAt) != sessionAbsoluteLifetime || !value.Until.Equal(value.IdleUntil) {
+			if value.IdleUntil.Sub(value.AuthenticatedAt) != testCase.idle || value.AbsoluteUntil.Sub(value.AuthenticatedAt) != sessionAbsoluteLifetime || !value.Until.Equal(value.IdleUntil) {
 				t.Fatalf("unexpected initial deadlines: auth=%s idle=%s absolute=%s until=%s", value.AuthenticatedAt, value.IdleUntil, value.AbsoluteUntil, value.Until)
 			}
 			if cookie.MaxAge < int((sessionAbsoluteLifetime-2*time.Second)/time.Second) || cookie.MaxAge > int(sessionAbsoluteLifetime/time.Second) {
 				t.Fatalf("cookie max age %d is not the absolute cap", cookie.MaxAge)
 			}
 			firstExpiry := renewalExpiresAt(t, renewalBody(t, callAuth(a, "GET", "/auth/session", "", cookie, "")))
-			a.store.now = func() time.Time { return value.AuthenticatedAt.Add(time.Minute) }
+			a.store.now = func() time.Time { return value.IdleUntil.Add(-time.Minute) }
 			response := callAuth(a, "GET", "/auth/session", "", cookie, "")
 			secondExpiry := renewalExpiresAt(t, renewalBody(t, response))
 			if !firstExpiry.Equal(secondExpiry) || len(response.Result().Cookies()) != 0 {
@@ -352,6 +356,10 @@ func TestSessionRenewalInitializationAndGetReadOnly(t *testing.T) {
 			after := renewalReadSession(t, a, cookie)
 			if !after.IdleUntil.Equal(value.IdleUntil) || !after.AbsoluteUntil.Equal(value.AbsoluteUntil) {
 				t.Fatal("GET changed Redis deadlines")
+			}
+			a.store.now = func() time.Time { return value.IdleUntil }
+			if expired := callAuth(a, "GET", "/auth/session", "", cookie, ""); expired.Code != http.StatusUnauthorized {
+				t.Fatalf("session at deadline returned HTTP %d", expired.Code)
 			}
 		})
 	}
@@ -394,11 +402,16 @@ func TestSessionRenewalPostExtendsIdleButNotAbsolute(t *testing.T) {
 func TestSessionRenewalIdleIsCappedByAbsoluteDeadline(t *testing.T) {
 	now := time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC)
 	absolute := now.Add(sessionAbsoluteLifetime)
-	if got := nextSessionIdle(now.Add(6*24*time.Hour+23*time.Hour), absolute); !got.Equal(absolute) {
+	runtime := &Runtime{}
+	if got := runtime.nextSessionIdle(now.Add(6*24*time.Hour+23*time.Hour), absolute); !got.Equal(absolute) {
 		t.Fatalf("idle renewal exceeded absolute cap: %s", got)
 	}
-	if got := nextSessionIdle(now, absolute); !got.Equal(now.Add(sessionIdleLifetime)) {
+	if got := runtime.nextSessionIdle(now, absolute); !got.Equal(now.Add(sessionIdleLifetime)) {
 		t.Fatalf("normal idle renewal = %s", got)
+	}
+	runtime.config.KeepSessionUntilAbsoluteExpiry = true
+	if got := runtime.nextSessionIdle(now, absolute); !got.Equal(absolute) {
+		t.Fatalf("opted-in session deadline = %s, want %s", got, absolute)
 	}
 	if got := sessionCookieMaxAge(renewalPolicySession(now), now); got != int(sessionAbsoluteLifetime/time.Second) {
 		t.Fatalf("policy cookie max age = %d", got)
