@@ -259,7 +259,7 @@ func (a *Runtime) globalProjection(value *session, user profile, scope string, t
 		Principal:           Principal{Issuer: a.config.Endpoint + "/oidc", UserID: value.Subject, Username: username, OrganizationRevision: epoch, Permissions: permissions, ExpiresAt: deadline.Unix()},
 		credentialExpiresAt: tokenUntil,
 	}
-	data := map[string]any{"authenticated": true, "user": user, "permissions": permissions, "authority_epoch": epoch, "csrf_token": value.CSRF, "expires_at": deadline.Unix()}
+	data := map[string]any{"authenticated": true, "user": user, "permissions": permissions, "authority_epoch": epoch, "csrf_token": value.CSRF, "expires_at": deadline.Unix(), "absolute_expires_at": value.AbsoluteUntil.Unix()}
 	return data, p, nil
 }
 
@@ -390,6 +390,7 @@ func (a *Runtime) renewGlobalSessionWithProof(r *http.Request, value *session, p
 		deadline = principal.credentialExpiresAt
 	}
 	data["expires_at"] = deadline.Unix()
+	data["absolute_expires_at"] = value.AbsoluteUntil.Unix()
 	return result{status: 200, data: data}
 }
 

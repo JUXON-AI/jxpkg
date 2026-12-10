@@ -76,7 +76,7 @@ func (a *Runtime) revokeResourceGrant(ctx context.Context, id string, expected P
 	}
 	// Commit only SDK rotation under the original identity. A changed central
 	// organization remains for the next Cookie-rotating session request.
-	commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	commitCtx, commitCancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 	defer commitCancel()
 	if err := a.finishIdentity(commitCtx, id, id, &before, value, currentErr != nil && authorizationError(currentErr) == ErrAuthorizationChanged); err != nil {
 		return ErrUnavailable

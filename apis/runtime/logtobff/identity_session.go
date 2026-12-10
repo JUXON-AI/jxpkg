@@ -121,7 +121,7 @@ func (a *Runtime) beginIdentity(ctx context.Context, id string) (*session, error
 	remove := applyIdentityPreparationFailure(value, prepareErr)
 	// Even when the later online authority check fails, persist a rotated refresh
 	// token so a provider response cannot strand a still-valid browser session.
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 	defer cancel()
 	started = time.Now()
 	commitErr := a.store.commit(save, id, owner, id, value, remove)
@@ -160,7 +160,7 @@ func (a *Runtime) finishIdentity(ctx context.Context, id, nextID string, before,
 		return err
 	}
 	current.Organization, current.Revision, current.CSRF = value.Organization, value.Revision, value.CSRF
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 	defer cancel()
 	started = time.Now()
 	commitErr := a.store.commit(save, id, owner, nextID, current, remove)
@@ -316,6 +316,7 @@ func (a *Runtime) withReadSession(next sessionHandler, authorized ...http.Handle
 			}
 			if data, ok := outcome.data.(map[string]any); ok {
 				data["expires_at"] = deadline.Unix()
+				data["absolute_expires_at"] = value.AbsoluteUntil.Unix()
 			}
 			if outcome.principal != nil && outcome.principal.ExpiresAt > deadline.Unix() {
 				outcome.principal.ExpiresAt = deadline.Unix()

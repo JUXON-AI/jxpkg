@@ -42,7 +42,7 @@ func (r *resourceReadClaims) issue(ctx context.Context, org string) (string, err
 	recordIdentityPhase(ctx, "bff.resource.token", started)
 	// Persist any SDK rotation even when token issuance failed. The outer read
 	// owns deterministic invalidation and applies it only to this SDK generation.
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 	defer cancel()
 	started = time.Now()
 	if err := r.runtime.store.commit(save, r.id, owner, r.id, current, false /* remove */); err != nil {

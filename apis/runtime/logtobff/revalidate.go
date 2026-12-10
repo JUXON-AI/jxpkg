@@ -3,7 +3,6 @@ package logtobff
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 type (
@@ -97,7 +96,7 @@ func (a *Runtime) revalidate(ctx context.Context, id string, expected Principal,
 			remove = denied.status == 401
 		}
 	}
-	commit, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	commit, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 	defer cancelCommit()
 	if a.store.commit(commit, id, owner, id, value, remove) != nil {
 		return ErrUnavailable

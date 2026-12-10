@@ -165,7 +165,7 @@ func (a *Runtime) checkGlobalLive(ctx context.Context, id string) (*session, err
 	}
 	raw, refreshErr := a.globalResourceToken(ctx, s)
 	s.GlobalGeneration = generation
-	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 	var denied *accessError
 	remove := errors.As(refreshErr, &denied) && denied.status == http.StatusUnauthorized
 	err = a.store.commit(save, id, owner, id, s, remove)
@@ -262,7 +262,7 @@ func (a *Runtime) refreshGlobalReadOwned(ctx context.Context, id, readOwner, bac
 	if err != nil {
 		status := classify(err).status
 		if status == http.StatusServiceUnavailable || status == http.StatusForbidden {
-			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRedisCommitTimeout)
 			_ = a.store.db.Set(save, backoff, strconv.Itoa(status), globalRefreshBackoff).Err()
 			cancel()
 		}

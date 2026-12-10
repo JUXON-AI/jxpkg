@@ -493,7 +493,7 @@ func (a *Runtime) currentRequest(ctx context.Context, value *session, liveProfil
 	return user, rows, nil
 }
 func view(value *session, user profile, rows []organization, deadline time.Time) map[string]any {
-	result := map[string]any{"authenticated": true, "organizations": rows, "organization_id": value.Organization, "organization_revision": value.Revision, "expires_at": deadline.Unix(), "csrf_token": value.CSRF}
+	result := map[string]any{"authenticated": true, "organizations": rows, "organization_id": value.Organization, "organization_revision": value.Revision, "expires_at": deadline.Unix(), "absolute_expires_at": value.AbsoluteUntil.Unix(), "csrf_token": value.CSRF}
 	if value.Organization != "" {
 		result["user"] = user
 		roles := []string{}
