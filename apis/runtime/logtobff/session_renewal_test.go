@@ -346,7 +346,18 @@ func TestSessionRenewalInitializationAndGetReadOnly(t *testing.T) {
 			if cookie.MaxAge < int((sessionAbsoluteLifetime-2*time.Second)/time.Second) || cookie.MaxAge > int(sessionAbsoluteLifetime/time.Second) {
 				t.Fatalf("cookie max age %d is not the absolute cap", cookie.MaxAge)
 			}
-			firstExpiry := renewalExpiresAt(t, renewalBody(t, callAuth(a, "GET", "/auth/session", "", cookie, "")))
+			firstBody := renewalBody(t, callAuth(a, "GET", "/auth/session", "", cookie, ""))
+			firstExpiry := renewalExpiresAt(t, firstBody)
+			absoluteSeconds, ok := firstBody["absolute_expires_at"].(float64)
+			if !ok || int64(absoluteSeconds) != value.AbsoluteUntil.Unix() {
+				t.Fatalf("unexpected absolute_expires_at=%v want=%d", firstBody["absolute_expires_at"], value.AbsoluteUntil.Unix())
+			}
+			if testCase.keepSession && firstExpiry.Unix() != int64(absoluteSeconds) {
+				t.Fatalf("opted-in session expires_at=%d != absolute_expires_at=%d", firstExpiry.Unix(), int64(absoluteSeconds))
+			}
+			if !testCase.keepSession && firstExpiry.Unix() >= int64(absoluteSeconds) {
+				t.Fatalf("idle-bounded session expires_at=%d >= absolute_expires_at=%d", firstExpiry.Unix(), int64(absoluteSeconds))
+			}
 			a.store.now = func() time.Time { return value.IdleUntil.Add(-time.Minute) }
 			response := callAuth(a, "GET", "/auth/session", "", cookie, "")
 			secondExpiry := renewalExpiresAt(t, renewalBody(t, response))

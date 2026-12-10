@@ -473,7 +473,7 @@ func (a *Runtime) withSession(next sessionHandler, authorized ...http.Handler) h
 				return
 			}
 		}
-		save, cancelSave := context.WithTimeout(context.WithoutCancel(r.Context()), time.Second)
+		save, cancelSave := context.WithTimeout(context.WithoutCancel(r.Context()), sessionRedisCommitTimeout)
 		defer cancelSave()
 		if err = a.store.commit(save, cookie.Value, owner, nextID, value, outcome.remove); err != nil {
 			fail(w, r, 503, "session_commit_failed", err)
@@ -496,10 +496,7 @@ func (a *Runtime) withSession(next sessionHandler, authorized ...http.Handler) h
 			http.Redirect(w, r, outcome.redirect, 302)
 			return
 		}
-		if outcome.status >= 400 && !outcome.failureHandled {
-			logs.WarnContextw(r.Context(), "logtobff.request.rejected", "status", outcome.status)
-		}
-		reply(w, r, outcome.status, outcome.data)
+		replyReadSession(w, r, outcome)
 	}
 }
 

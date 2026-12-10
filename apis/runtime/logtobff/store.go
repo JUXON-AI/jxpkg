@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	mathrand "math/rand/v2"
+	"net"
+	"syscall"
 	"time"
 
 	"github.com/JUXON-AI/jxpkg/logs"
@@ -24,14 +26,17 @@ var _errInvalid = errors.New("session invalid")
 const (
 	// sessionPolicyVersion 2 mirrors Account's tested eight-hour idle and
 	// seven-day absolute browser-session policy.
-	sessionPolicyVersion    uint64 = 2
-	sessionIdleLifetime            = 8 * time.Hour
-	sessionAbsoluteLifetime        = 7 * 24 * time.Hour
-	sessionAcquireRetryMin         = 2 * time.Millisecond
-	sessionAcquireRetryMax         = 25 * time.Millisecond
-	sessionAcquireMissing   int64  = -1
-	sessionAcquireBusy      int64  = 0
-	sessionAcquireOwned     int64  = 1
+	sessionPolicyVersion        uint64 = 2
+	sessionIdleLifetime                = 8 * time.Hour
+	sessionAbsoluteLifetime            = 7 * 24 * time.Hour
+	sessionRedisTimeout                = 3 * time.Second
+	sessionRedisCommitTimeout          = 3 * time.Second
+	sessionRedisConnMaxIdleTime        = 60 * time.Second
+	sessionAcquireRetryMin             = 2 * time.Millisecond
+	sessionAcquireRetryMax             = 25 * time.Millisecond
+	sessionAcquireMissing       int64  = -1
+	sessionAcquireBusy          int64  = 0
+	sessionAcquireOwned         int64  = 1
 )
 
 // acquire's script reads the source before taking the lease so a missing or
@@ -100,24 +105,49 @@ func (s *store) opaque() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(data), nil
 }
 
+// isTransientRedisError identifies pooled-socket connection failures that are
+// safe to retry for idempotent session reads or fenced lease acquisition.
+func isTransientRedisError(err error) bool {
+	if err == nil || errors.Is(err, redis.Nil) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false
+	}
+	var serverErr redis.Error
+	if errors.As(err, &serverErr) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && (opErr.Op == "read" || opErr.Op == "write")
+}
+
 // read checks the authoritative Redis record without taking a write lease.
 func (s *store) read(ctx context.Context, id string, afterAuthority bool) (*session, error) {
 	if !_opaquePattern.MatchString(id) {
 		return nil, _errMissing
 	}
 	key := s.prefix + "s:" + id
-	started := time.Now()
-	var data []byte
-	var err error
-	if afterAuthority {
-		var raw string
-		raw, err = s.db.Eval(ctx, readAfterAuthorityScript, []string{key, s.prefix + "lock:" + id}).Text()
-		if err == nil && raw == "" {
-			return nil, _errBusy
+	var (
+		started time.Time
+		data    []byte
+		err     error
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		started = time.Now()
+		if afterAuthority {
+			var raw string
+			raw, err = s.db.Eval(ctx, readAfterAuthorityScript, []string{key, s.prefix + "lock:" + id}).Text()
+			if err == nil && raw == "" {
+				return nil, _errBusy
+			}
+			data = []byte(raw)
+		} else {
+			data, err = s.db.Get(ctx, key).Bytes()
 		}
-		data = []byte(raw)
-	} else {
-		data, err = s.db.Get(ctx, key).Bytes()
+		if err == nil || errors.Is(err, redis.Nil) || ctx.Err() != nil || !isTransientRedisError(err) {
+			break
+		}
 	}
 	if errors.Is(err, redis.Nil) {
 		return nil, _errMissing
@@ -145,8 +175,9 @@ func NewRedisClient(cfg Config) (*redis.Client, error) {
 	}
 	return redis.NewClient(&redis.Options{
 		Addr: cfg.RedisAddress, Username: cfg.RedisUsername, Password: cfg.RedisPassword, DB: cfg.RedisDB,
-		DialTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second,
-		MaxRetries: -1, PoolSize: 64, MaxActiveConns: 64, ContextTimeoutEnabled: true, PoolTimeout: time.Second,
+		DialTimeout: sessionRedisTimeout, ReadTimeout: sessionRedisTimeout, WriteTimeout: sessionRedisTimeout,
+		MaxRetries: -1, PoolSize: 64, MaxActiveConns: 64, ContextTimeoutEnabled: true,
+		PoolTimeout: sessionRedisTimeout, ConnMaxIdleTime: sessionRedisConnMaxIdleTime,
 	}), nil
 }
 
@@ -316,6 +347,7 @@ func (s *store) acquire(ctx context.Context, id string) (*session, string, error
 	key := s.prefix + "s:" + id
 	// Remote identity checks share the 20s authentication budget with this wait.
 	deadline := time.Now().Add(_authenticationTimeout)
+	networkRetries := 0
 	for {
 		commandStarted := time.Now()
 		result, err := s.db.Eval(ctx, acquireScript, []string{lock, key}, owner, (30 * time.Second).Milliseconds()).Slice()
@@ -329,6 +361,14 @@ func (s *store) acquire(ctx context.Context, id string) (*session, string, error
 			// Preserve the caller's cancellation after the fenced cleanup completes.
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, "", ctxErr
+			}
+			if networkRetries == 0 && isTransientRedisError(err) && time.Until(deadline) > 0 {
+				owner, err = s.opaque()
+				if err != nil {
+					return nil, "", err
+				}
+				networkRetries++
+				continue
 			}
 			return nil, "", failure
 		}
@@ -393,7 +433,7 @@ func sessionAcquireRetryDelay(remaining time.Duration) time.Duration {
 	return delay
 }
 func (s *store) release(requestContext context.Context, id, owner string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestContext), time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestContext), sessionRedisCommitTimeout)
 	defer cancel()
 	// Release is best effort: an unreachable Redis retains the bounded lease until expiry.
 	started := time.Now()

@@ -31,7 +31,10 @@ func TestSessionRedisSelectsConfiguredIdentityAndDatabase(t *testing.T) {
 	if opts := s.db.Options(); opts.Username != "test-app" || opts.DB != 12 {
 		t.Fatal("session Redis did not select the configured ACL identity and database")
 	}
-	if opts := s.db.Options(); opts.PoolSize != 64 || opts.MaxActiveConns != 64 || !opts.ContextTimeoutEnabled || opts.PoolTimeout != time.Second {
+	if opts := s.db.Options(); opts.PoolSize != 64 || opts.MaxActiveConns != 64 || !opts.ContextTimeoutEnabled ||
+		opts.DialTimeout != sessionRedisTimeout || opts.ReadTimeout != sessionRedisTimeout ||
+		opts.WriteTimeout != sessionRedisTimeout || opts.PoolTimeout != sessionRedisTimeout ||
+		opts.ConnMaxIdleTime != sessionRedisConnMaxIdleTime {
 		t.Fatal("session Redis connection budget or deadlines changed")
 	}
 	if s.prefix != "test-browser:" {
