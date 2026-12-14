@@ -338,10 +338,14 @@ func (repository *gormRepository) ListExpired(ctx context.Context, before time.T
 	if repository.db == nil || ctx == nil || before.IsZero() || limit < 1 || limit > maxCleanupBatch {
 		return nil, ErrInvalidRequest
 	}
+	clock := "UTC_TIMESTAMP(3)"
+	if repository.db.Dialector.Name() == "postgres" {
+		clock = "clock_timestamp()"
+	}
 	sessions := make([]*Session, 0, limit)
 	result := repository.db.WithContext(ctx).
 		Where(
-			"expires_at < ? AND (state = ? OR (state IN (?, ?) AND (lease_expires_at IS NULL OR lease_expires_at <= UTC_TIMESTAMP(3))))",
+			"expires_at < ? AND (state = ? OR (state IN (?, ?) AND (lease_expires_at IS NULL OR lease_expires_at <= "+clock+")))",
 			before, StateActive, StateCompleting, StateAborting,
 		).
 		Order("expires_at ASC, id ASC").
