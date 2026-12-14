@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,11 +26,11 @@ import (
 
 func TestConfigurationFailsClosed(t *testing.T) {
 	for _, origin := range []string{"http://192.168.16.48:5180", "http://evil.invalid", "http://localhost:5180/", "https://user:secret@example.invalid"} {
-		if validOrigin(origin, true) {
-			t.Fatalf("accepted invalid local origin")
+		if validOrigin(origin, true, _issuerEndpoint) {
+			t.Fatalf("accepted invalid identity endpoint")
 		}
 	}
-	if !validOrigin("http://localhost:5180", true) || validOrigin("http://localhost:5180", false) {
+	if !validOrigin("http://localhost:5180", true, _issuerEndpoint) || validOrigin("http://localhost:5180", false, _issuerEndpoint) {
 		t.Fatal("local HTTP boundary")
 	}
 	if _, ok := FromContext(context.Background()); ok {
@@ -37,6 +38,65 @@ func TestConfigurationFailsClosed(t *testing.T) {
 	}
 	if Revalidate(context.Background()) != ErrAuthorizationChanged {
 		t.Fatal("missing revalidation allowed")
+	}
+}
+
+func TestBrowserOriginAllowsPrivateHTTPOnlyForLocalDevelopment(t *testing.T) {
+	for _, origin := range []string{
+		"http://192.168.20.131:5173", "http://10.0.0.1", "http://172.31.255.254:8080", "http://[fd00::1]:5173", "http://[fd00::2]",
+	} {
+		if !validOrigin(origin, true, _browserOrigin) || validOrigin(origin, false, _browserOrigin) || validOrigin(origin, true, _issuerEndpoint) {
+			t.Errorf("wrong local browser origin policy for %s", origin)
+		}
+	}
+	for _, origin := range []string{
+		"http://172.32.0.1", "http://0.0.0.0:5173", "http://169.254.1.1", "http://example.invalid",
+		"http://192.168.1.1/path", "http://192.168.1.1?query", "http://user@192.168.1.1",
+		"http://192.168.1.1:", "http://192.168.1.1:65536", "http://192.168.1.1:0",
+		"http://192.168.1.1:80", "http://192.168.1.1:05173", "http://[FD00:0:0:0:0:0:0:1]",
+		"http://[::ffff:192.168.1.1]", "http://192.168.1.1?",
+	} {
+		if validOrigin(origin, true, _browserOrigin) {
+			t.Errorf("accepted invalid browser origin %s", origin)
+		}
+	}
+	if !validOrigin("https://app.example", false, _browserOrigin) || !validOrigin("http://127.0.0.1:5173", true, _browserOrigin) {
+		t.Fatal("existing browser origins rejected")
+	}
+}
+
+func TestLocalBrowserLoginOrigin(t *testing.T) {
+	base, authority := fixtureRuntime(t, "")
+	cfg := base.config
+	cfg.Origin = "http://192.168.20.131:5173"
+	ctx := context.Background()
+	nonLocal, disabled := cfg, cfg
+	nonLocal.Environment = "production"
+	disabled.AllowLocalHTTP = false
+	for _, invalid := range []Config{nonLocal, disabled} {
+		if _, err := NewWithRedis(ctx, invalid, base.store.db); err == nil {
+			t.Fatal("accepted private browser origin without local HTTP enabled")
+		}
+	}
+	app, err := NewWithRedis(ctx, cfg, base.store.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := app.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	cookie := loginFixture(t, app, authority)
+	if response := callAuth(app, http.MethodGet, "/auth/session", "", cookie, ""); response.Code != http.StatusOK {
+		t.Fatalf("local browser session HTTP %d", response.Code)
+	}
+	other := httptest.NewRequest(http.MethodGet, "http://192.168.20.132:5173/auth/session", nil)
+	other.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, other)
+	if w.Code != http.StatusForbidden {
+		t.Fatal("session accepted from a different host")
 	}
 }
 
@@ -373,13 +433,13 @@ func fixtureRuntimeWithAuthority(t *testing.T, endpoint string, private fixtureR
 	return runtime
 }
 func callAuth(a *Runtime, method, path string, body string, cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "http://localhost:5180"+path, strings.NewReader(body))
+	r := httptest.NewRequest(method, a.config.Origin+path, strings.NewReader(body))
 	r.RequestURI = r.URL.RequestURI()
 	if cookie != nil {
 		r.AddCookie(cookie)
 	}
 	if method == "POST" {
-		r.Header.Set("Origin", "http://localhost:5180")
+		r.Header.Set("Origin", a.config.Origin)
 		r.Header.Set("X-CSRF-Token", csrf)
 		r.Header.Set("X-Organization-ID", "org-one")
 		r.Header.Set("X-Organization-Revision", "1")
@@ -398,6 +458,9 @@ func loginFixture(t *testing.T, a *Runtime, f *fakeAuthority) *http.Cookie {
 	target, err := url.Parse(start.Header().Get("Location"))
 	if err != nil {
 		t.Fatal("redirect invalid")
+	}
+	if target.Query().Get("redirect_uri") != a.config.Origin+"/auth/callback" {
+		t.Fatal("login redirect does not match the configured browser origin")
 	}
 	f.nonce = target.Query().Get("nonce")
 	callback := "/auth/callback?code=fixture-code&state=" + url.QueryEscape(target.Query().Get("state"))
@@ -444,6 +507,9 @@ func TestSDKLoginSelectionRevocationAndLogout(t *testing.T) {
 		p, ok := FromContext(c.Request.Context())
 		if !ok || p.UserID != "user-one" || p.OrganizationID != "org-one" || p.Username != "Synthetic member" || p.OrganizationName != "Company One" {
 			t.Errorf("wrong principal: %#v, %v", p, ok)
+		}
+		if !slices.Equal(p.OrganizationIDs, []string{"org-one", "org-two"}) {
+			t.Errorf("expected organizations from the app identity response, got %v", p.OrganizationIDs)
 		}
 		names, ok := identity.DisplayNamesFromContext(c.Request.Context(), identity.Member{OrganizationID: "org-one", UserID: "user-one"})
 		if !ok || names.Username != "Synthetic member" || names.OrganizationName != "Company One" {
@@ -635,15 +701,24 @@ func TestSensitiveResultRevalidationAndRedisFailure(t *testing.T) {
 func TestPrincipalSnapshotCannotMutateAuthorizationContext(t *testing.T) {
 	primary := "dept-one"
 	original := Principal{UserID: "user-one", OrganizationID: "org-one", ExpiresAt: time.Now().Add(time.Minute).Unix(), Permissions: []string{"manage:credits"}, DepartmentIDs: []string{"dept-one"}, PrimaryDepartmentID: &primary}
+	original.OrganizationIDs = []string{"org-one", "org-two"}
+	data, err := json.Marshal(original)
+	if err != nil || strings.Contains(string(data), "org-two") {
+		t.Fatal("the request-only organization list must not extend the serialized principal")
+	}
 	ctx := context.WithValue(context.Background(), principalKey{}, original)
 	first, ok := FromContext(ctx)
 	if !ok {
 		t.Fatal("valid principal missing")
 	}
 	first.Permissions[0] = "other"
+	first.OrganizationIDs[0] = "other"
 	first.DepartmentIDs[0] = "other"
 	*first.PrimaryDepartmentID = "other"
 	next, ok := FromContext(ctx)
+	if !slices.Equal(next.OrganizationIDs, []string{"org-one", "org-two"}) {
+		t.Fatal("shared organization IDs mutated through FromContext")
+	}
 	if !ok || next.Permissions[0] != "manage:credits" || next.DepartmentIDs[0] != "dept-one" || *next.PrimaryDepartmentID != "dept-one" {
 		t.Fatal("caller changed shared authorization state")
 	}

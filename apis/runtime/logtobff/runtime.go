@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -65,9 +66,9 @@ type Config struct {
 	RedisDB int `json:"redisDB,omitempty"`
 	// SessionKey 是 32 字节 base64url 会话加密密钥。
 	SessionKey string `json:"sessionKey"`
-	// AllowLocalHTTP 只允许显式 local 配置中的环回地址；生产配置默认 HTTPS。
+	// AllowLocalHTTP 仅在 local 环境允许环回 HTTP，应用 Origin 还可使用私有 IP。
 	AllowLocalHTTP bool `json:"allowLocalHttp"`
-	// Environment 为 local 时才允许启用环回 HTTP。
+	// Environment 为 local 时才允许启用 AllowLocalHTTP。
 	Environment string `json:"environment"`
 }
 
@@ -79,6 +80,9 @@ type Principal struct {
 	UserID string `json:"user_id"`
 	// OrganizationID 是已确认有效且获准进入此 App 的组织身份。
 	OrganizationID string `json:"organization_id"`
+	// OrganizationIDs 是本次在线校验确认该账号可进入当前应用的组织集合。
+	// 仅在服务端使用，其他组织的业务权限仍需单独校验。
+	OrganizationIDs []string `json:"-"`
 	// Username 是已验证在线资料中的用户名；缺失时使用资料姓名。
 	Username string `json:"username,omitempty"`
 	// OrganizationName 是当前已验证组织行中的公司名。
@@ -102,6 +106,7 @@ func FromContext(ctx context.Context) (Principal, bool) {
 		return Principal{}, false
 	}
 	p.Permissions = slices.Clone(p.Permissions)
+	p.OrganizationIDs = slices.Clone(p.OrganizationIDs)
 	p.DepartmentIDs = slices.Clone(p.DepartmentIDs)
 	if p.PrimaryDepartmentID != nil {
 		primary := *p.PrimaryDepartmentID
@@ -146,7 +151,14 @@ func (t boundedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-func validOrigin(raw string, local bool) bool {
+type originTarget uint8
+
+const (
+	_issuerEndpoint originTarget = iota
+	_browserOrigin
+)
+
+func validOrigin(raw string, local bool, target originTarget) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.String() != raw {
 		return false
@@ -154,8 +166,25 @@ func validOrigin(raw string, local bool) bool {
 	if u.Scheme == "https" {
 		return true
 	}
+	if !local || u.Scheme != "http" {
+		return false
+	}
 	ip := net.ParseIP(u.Hostname())
-	return local && u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())
+	if u.Hostname() == "localhost" || ip.IsLoopback() {
+		return true
+	}
+	// 私有地址只用于本地浏览器回调，不放宽发送客户端凭据的身份服务地址。
+	if target != _browserOrigin || !ip.IsPrivate() || u.ForceQuery {
+		return false
+	}
+	hostPort := u.Host
+	if u.Port() == "" {
+		hostPort += ":80"
+	}
+	address, err := netip.ParseAddrPort(hostPort)
+	// 浏览器会省略默认端口并规范化 IP 和端口，配置必须能与 Host 和 Origin 精确匹配。
+	return err == nil && address.Port() != 0 && u.Port() != "80" &&
+		!address.Addr().Is4In6() && address.String() == hostPort
 }
 
 // New 验证固定配置并连接身份服务和 Redis；调用者负责 Close，无导入期副作用。
@@ -184,7 +213,12 @@ func NewWithRedis(ctx context.Context, cfg Config, redisClient *redis.Client) (*
 	}
 	cfg.Scopes = slices.Clone(cfg.Scopes)
 	local := cfg.Environment == "local" && cfg.AllowLocalHTTP
-	if (cfg.AllowLocalHTTP && !local) || !validOrigin(cfg.Endpoint, local) || !validOrigin(cfg.Origin, local) || cfg.ClientID == "" || cfg.ClientSecret == "" || len(cfg.Scopes) == 0 || !_orgPattern.MatchString(cfg.Namespace) || !_orgPattern.MatchString(cfg.CookieName) || (strings.HasPrefix(cfg.CookieName, "__Host-") || strings.HasPrefix(cfg.CookieName, "__Secure-")) && !strings.HasPrefix(cfg.Origin, "https:") || cfg.RedisAddress == "" {
+	if (cfg.AllowLocalHTTP && !local) ||
+		!validOrigin(cfg.Endpoint, local, _issuerEndpoint) || !validOrigin(cfg.Origin, local, _browserOrigin) ||
+		cfg.ClientID == "" || cfg.ClientSecret == "" || len(cfg.Scopes) == 0 ||
+		!_orgPattern.MatchString(cfg.Namespace) || !_orgPattern.MatchString(cfg.CookieName) ||
+		(strings.HasPrefix(cfg.CookieName, "__Host-") || strings.HasPrefix(cfg.CookieName, "__Secure-")) && !strings.HasPrefix(cfg.Origin, "https:") ||
+		cfg.RedisAddress == "" {
 		return nil, errors.New("invalid Logto BFF configuration")
 	}
 	base, ok := http.DefaultTransport.(*http.Transport)
@@ -373,7 +407,12 @@ func (a *Runtime) Require(scopes ...string) gin.HandlerFunc {
 					return classify(err)
 				}
 				username, organizationName := principalDisplayNames(user, rows, s.Organization)
-				p := Principal{Issuer: a.config.Endpoint + "/oidc", UserID: s.Subject, OrganizationID: s.Organization, Username: username, OrganizationName: organizationName, OrganizationRevision: s.Revision, ExpiresAt: deadline.Unix()}
+				p := Principal{
+					Issuer: a.config.Endpoint + "/oidc", UserID: s.Subject,
+					OrganizationID: s.Organization, OrganizationIDs: organizationIDs(rows),
+					Username: username, OrganizationName: organizationName,
+					OrganizationRevision: s.Revision, ExpiresAt: deadline.Unix(),
+				}
 				return result{status: 200, principal: &p}
 			}
 			claims, err := a.organizationClaims(r.Context(), s, s.Organization)
@@ -394,7 +433,13 @@ func (a *Runtime) Require(scopes ...string) gin.HandlerFunc {
 				expiresAt = deadline.Unix()
 			}
 			username, organizationName := principalDisplayNames(user, rows, claims.OrganizationID)
-			p := Principal{Issuer: a.config.Endpoint + "/oidc", UserID: claims.Subject, OrganizationID: claims.OrganizationID, Username: username, OrganizationName: organizationName, OrganizationRevision: s.Revision, DepartmentIDs: claims.DepartmentIDs, PrimaryDepartmentID: claims.PrimaryDepartmentID, Permissions: strings.Fields(claims.Scope), ExpiresAt: expiresAt}
+			p := Principal{
+				Issuer: a.config.Endpoint + "/oidc", UserID: claims.Subject,
+				OrganizationID: claims.OrganizationID, OrganizationIDs: organizationIDs(rows),
+				Username: username, OrganizationName: organizationName, OrganizationRevision: s.Revision,
+				DepartmentIDs: claims.DepartmentIDs, PrimaryDepartmentID: claims.PrimaryDepartmentID,
+				Permissions: strings.Fields(claims.Scope), ExpiresAt: expiresAt,
+			}
 			return result{status: 200, principal: &p}
 		}, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { called = true; c.Request = r; c.Next() }))(c.Writer, c.Request)
 		if !called {
@@ -522,6 +567,15 @@ func (a *Runtime) authorizedContext(ctx context.Context, id string, principal Pr
 	return context.WithValue(ctx, resourceGrantRevokeKey{}, &resourceGrantRevokeCapability{
 		runtime: a, id: id, principal: principal,
 	})
+}
+
+// jxlog:nonbusiness 仅投影已校验的组织目录，不发起额外请求。
+func organizationIDs(rows []organization) []string {
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	return ids
 }
 
 func principalDisplayNames(user profile, rows []organization, organizationID string) (string, string) {

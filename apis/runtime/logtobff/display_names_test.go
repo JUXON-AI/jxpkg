@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -167,11 +168,15 @@ func TestIdentityOnlyRequirePublishesVerifiedDisplayNamesWithoutExtraRequests(t 
 	observer := observeIdentity(t, a, false)
 	beforeProfiles := f.profileRequests.Load()
 	hits := 0
+	wantOrganizations := []string{"org-one", "org-two"}
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.POST("/protected", a.Require(), func(c *gin.Context) {
 		principal, ok := FromContext(c.Request.Context())
+		if !slices.Equal(principal.OrganizationIDs, wantOrganizations) {
+			t.Errorf("organization IDs = %v, want %v", principal.OrganizationIDs, wantOrganizations)
+		}
 		if !ok || principal.UserID != "user-one" || principal.OrganizationID != "org-one" || principal.Username != "Synthetic member" || principal.OrganizationName != "Company One" {
 			t.Errorf("principal = %#v, %v", principal, ok)
 		}
@@ -196,6 +201,7 @@ func TestIdentityOnlyRequirePublishesVerifiedDisplayNamesWithoutExtraRequests(t 
 		r.Header.Set("X-Organization-Revision", "1")
 		r.Header.Set("X-Username", "forged-user")
 		r.Header.Set("X-Organization-Name", "Forged Company")
+		r.Header.Set("X-Organization-IDs", "org-other")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
 		return w
@@ -214,8 +220,13 @@ func TestIdentityOnlyRequirePublishesVerifiedDisplayNamesWithoutExtraRequests(t 
 		t.Fatalf("display forwarding changed authority calls: paths=%v profiles=%d->%d", observer.paths, beforeProfiles, f.profileRequests.Load())
 	}
 
+	f.identityOrganizations = []organization{{ID: "org-one", Name: "Company One"}}
+	wantOrganizations = []string{"org-one"}
+	if response := request(csrf); response.Code != http.StatusNoContent || hits != 2 {
+		t.Fatalf("updated membership HTTP %d hits=%d", response.Code, hits)
+	}
 	f.denied = true
-	if response := request(csrf); response.Code != http.StatusForbidden || hits != 1 {
+	if response := request(csrf); response.Code != http.StatusForbidden || hits != 2 {
 		t.Fatalf("revoked request HTTP %d hits=%d", response.Code, hits)
 	}
 }

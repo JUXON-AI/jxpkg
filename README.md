@@ -140,6 +140,10 @@ snapshot, err := client.Snapshot(ctx, organizationID, userIDs, logtodirectory.Op
 
 ### `apis/runtime/logtobff`
 
+组织模式下，`FromContext` 返回的 `Principal.OrganizationIDs` 取自本次在线身份响应，供 JXOA 等服务判断用户在当前应用可用的公司范围。纯会话和资源模式共用现有组织查询。每次读取都复制列表，序列化 Principal 时省略该字段。当前组织仍由 `OrganizationID` 指定，部门、角色和权限只适用于当前组织。跨组织操作仍需按业务权限校验。
+
+局域网联调时，只有 `environment=local` 且 `allowLocalHttp=true` 才允许将浏览器 `origin` 设为私有 IP 的 HTTP 地址，例如 `http://192.168.20.131:5173`。仅限可信本地测试网络。前端监听地址、登录回调和退出地址需分别配置。Logto 的 `endpoint` 使用 HTTPS，本机环回开发地址仍可使用 HTTP。
+
 `logtobff.Runtime` 拥有 Logto Browser BFF、Host-only Session Cookie、Origin/CSRF 校验、主体重验证和登出。应用把 `Handler()` 挂到 `/auth/*path`，并在每条受保护业务路由上显式安装 `Require()`：
 
 ```go
