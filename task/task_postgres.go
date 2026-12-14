@@ -16,11 +16,11 @@ const createPostgresTaskTable = `CREATE TABLE IF NOT EXISTS core_task (
 	organization_id varchar(64) COLLATE "C" NOT NULL,
 	user_id varchar(128) COLLATE "C" NOT NULL,
 	subject_id bigint NOT NULL,
-	step integer NOT NULL,
+	step bigint NOT NULL,
 	task_type varchar(32) NOT NULL,
 	priority smallint NOT NULL,
 	task_status varchar(12) NOT NULL,
-	redo integer NOT NULL,
+	redo bigint NOT NULL,
 	err_msg text,
 	comment varchar(255),
 	worker_id varchar(255),
@@ -30,7 +30,7 @@ const createPostgresTaskTable = `CREATE TABLE IF NOT EXISTS core_task (
 	payload text,
 	result text,
 	app_group varchar(32),
-	task_config_redo integer NOT NULL DEFAULT 0,
+	task_config_redo bigint NOT NULL DEFAULT 0,
 	task_config_timeout bigint NOT NULL DEFAULT 0
 )`
 

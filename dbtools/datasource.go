@@ -39,7 +39,7 @@ func InitDBConn(name, dburl string) (*gorm.DB, error) {
 		}
 		dialector = mysql.Open(uri)
 	case "postgres", "postgresql":
-		dialector = postgres.Open(dburl)
+		dialector = postgresModelDialect{postgres.Dialector{Config: &postgres.Config{DSN: dburl}}}
 	default:
 		logs.Error("[init-db] unsupported db scheme")
 		return nil, fmt.Errorf("unsupported database connection scheme")

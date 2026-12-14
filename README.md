@@ -257,6 +257,11 @@ router := server.NewRouter("/v1/",
 
 连接 URL 支持 `mysql://`、`postgres://` 和 `postgresql://`。使用 PostgreSQL 存储 Core 配置与任务时，将 `database_conns.core` 指向目标 PostgreSQL 库，并由应用显式执行 `settings.InitDB` 和 `task.InitDB`。
 
+通过 `dbtools` 打开的 PostgreSQL 连接在显式建表时转换现有模型中的 MySQL 类型。
+二进制内容用 `bytea`，Go 字符串的 `varbinary` 标识符使用按字节比较的 UTF-8 文本。
+带时间的字段使用 `timestamptz`。历史数据导入需逐列确认源时区，检查无符号大整数
+是否超过 `bigint` 上限。原生 SQL、已有表和历史数据由所属服务单独处理。
+
 连接池可按数据库名通过环境变量配置。例如 `account` 使用
 `JX_DB_ACCOUNT_MAX_OPEN_CONNS=16`、`JX_DB_ACCOUNT_MAX_IDLE_CONNS=8`、
 `JX_DB_ACCOUNT_CONN_MAX_IDLE_TIME=10m`、`JX_DB_ACCOUNT_CONN_MAX_LIFETIME=30m`。
