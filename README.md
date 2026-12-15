@@ -126,6 +126,8 @@ snapshot, err := client.Snapshot(ctx, organizationID, userIDs, logtodirectory.Op
 
 `Snapshot` 不缓存成员、角色、资料或部门，只缓存有界 M2M access token；默认超时 10 秒，显式范围 1..30 秒。同一 client 的冷 token 刷新会合并等待者，目录数据请求仍可并行；现有 request ID 会透传到 token 和每个目录请求。`Options.IncludeMembershipEpoch` 要求每个成员返回 canonical 正整数 decimal string，SDK 不把 epoch 解码为浮点数。错误通过 `ErrDenied`、`ErrUnavailable`、`ErrProtocol` 分类；固定目录 403 仅在严格精确的 `organization_access_denied` JSON 下返回包装 `ErrDenied` 的 `ErrOrganizationDenied`。调用方仍可用 `errors.Is` 检查 context cancellation。响应正文、token、Client Secret 和配置不会被写入错误。
 
+`Options.IncludePrimaryDepartment` 让 `Snapshot` 和 `ListPage` 请求成员在所选组织的主部门，无需同时请求部门树。对应的 `Member.PrimaryDepartmentID` 仅接受直属部门中的 ID，明确未设置时为 `nil`。默认不请求，兼容原有目录服务。启用前须确认服务端已支持该选项，启用后若字段缺失、重复或指向其他部门，将返回 `ErrProtocol`。共享 SDK 负责在两个目录入口统一校验这项协议，业务服务不需要自行解析目录响应。
+
 `ListPage` 使用同一 snapshot path 的单页列出契约；SDK 与配套 Logto handler 已通过本地 HTTPS、数据库联合测试及独立复审。使用前仍须部署配套 provider，并在 provider registry 为该 workload 显式启用 `allowMemberListing`；省略时禁止列出。SDK 不提供 capability 覆盖或跨页聚合，调用方须自行设置完整性、人数、页数和总时限。
 
 `SearchOrganizations` 使用固定的 organizations path，查询上限 128 runes、页大小 1..100、组织 ID/cursor 上限 21 runes；结果保持 provider 的 ID 顺序并要求唯一。该页的结束游标按 provider 契约可省略并返回 `nil`，不能复用 `ListPage` 的必需 JSON `null` 规则。`Close` 只转发 idle connection 回收，不取消 in-flight 请求。

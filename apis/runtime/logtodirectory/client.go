@@ -52,20 +52,22 @@ const (
 )
 
 type snapshotRequest struct {
-	OrganizationID         string   `json:"organization_id"`
-	UserIDs                []string `json:"user_ids"`
-	IncludeDepartments     bool     `json:"include_departments"`
-	IncludeMembershipEpoch bool     `json:"include_membership_epoch,omitempty"`
+	OrganizationID           string   `json:"organization_id"`
+	UserIDs                  []string `json:"user_ids"`
+	IncludeDepartments       bool     `json:"include_departments"`
+	IncludeMembershipEpoch   bool     `json:"include_membership_epoch,omitempty"`
+	IncludePrimaryDepartment bool     `json:"include_primary_department,omitempty"`
 }
 
 type listPageRequest struct {
-	OrganizationID         string   `json:"organization_id"`
-	UserIDs                []string `json:"user_ids"`
-	ListMembers            bool     `json:"list_members"`
-	Cursor                 string   `json:"cursor,omitempty"`
-	Limit                  int      `json:"limit"`
-	IncludeDepartments     bool     `json:"include_departments"`
-	IncludeMembershipEpoch bool     `json:"include_membership_epoch,omitempty"`
+	OrganizationID           string   `json:"organization_id"`
+	UserIDs                  []string `json:"user_ids"`
+	ListMembers              bool     `json:"list_members"`
+	Cursor                   string   `json:"cursor,omitempty"`
+	Limit                    int      `json:"limit"`
+	IncludeDepartments       bool     `json:"include_departments"`
+	IncludeMembershipEpoch   bool     `json:"include_membership_epoch,omitempty"`
+	IncludePrimaryDepartment bool     `json:"include_primary_department,omitempty"`
 }
 
 type organizationSearchRequest struct {
@@ -163,10 +165,11 @@ func (client *Client) Snapshot(ctx context.Context, organizationID string, userI
 		requested[userID] = struct{}{}
 	}
 	body, err := json.Marshal(snapshotRequest{
-		OrganizationID:         organizationID,
-		UserIDs:                append([]string{}, userIDs...),
-		IncludeDepartments:     options.IncludeDepartments,
-		IncludeMembershipEpoch: options.IncludeMembershipEpoch,
+		OrganizationID:           organizationID,
+		UserIDs:                  append([]string{}, userIDs...),
+		IncludeDepartments:       options.IncludeDepartments,
+		IncludeMembershipEpoch:   options.IncludeMembershipEpoch,
+		IncludePrimaryDepartment: options.IncludePrimaryDepartment,
 	})
 	if err != nil {
 		return Snapshot{}, ErrUnavailable
@@ -217,13 +220,14 @@ func (client *Client) ListPage(ctx context.Context, organizationID, cursor strin
 		return Snapshot{}, nil, ErrProtocol
 	}
 	body, err := json.Marshal(listPageRequest{
-		OrganizationID:         organizationID,
-		UserIDs:                []string{},
-		ListMembers:            true,
-		Cursor:                 cursor,
-		Limit:                  limit,
-		IncludeDepartments:     options.IncludeDepartments,
-		IncludeMembershipEpoch: options.IncludeMembershipEpoch,
+		OrganizationID:           organizationID,
+		UserIDs:                  []string{},
+		ListMembers:              true,
+		Cursor:                   cursor,
+		Limit:                    limit,
+		IncludeDepartments:       options.IncludeDepartments,
+		IncludeMembershipEpoch:   options.IncludeMembershipEpoch,
+		IncludePrimaryDepartment: options.IncludePrimaryDepartment,
 	})
 	if err != nil {
 		return Snapshot{}, nil, ErrUnavailable
