@@ -33,13 +33,29 @@ type wireOrganization struct {
 }
 
 type wireMember struct {
-	UserID          *string         `json:"user_id"`
-	Name            *string         `json:"name"`
-	AvatarURL       *string         `json:"avatar_url"`
-	Permissions     strictStrings   `json:"permissions"`
-	DepartmentIDs   strictStrings   `json:"department_ids"`
-	IsCompanyOwner  *bool           `json:"is_company_owner"`
-	MembershipEpoch json.RawMessage `json:"membership_epoch"`
+	UserID            *string               `json:"user_id"`
+	Name              *string               `json:"name"`
+	AvatarURL         *string               `json:"avatar_url"`
+	Permissions       strictStrings         `json:"permissions"`
+	DepartmentIDs     strictStrings         `json:"department_ids"`
+	IsCompanyOwner    *bool                 `json:"is_company_owner"`
+	MembershipEpoch   json.RawMessage       `json:"membership_epoch"`
+	PrimaryDepartment wirePrimaryDepartment `json:"primary_department_id"`
+}
+
+// Keep an explicit null distinct from a missing or repeated opt-in field.
+type wirePrimaryDepartment struct {
+	present bool
+	id      *string
+}
+
+// UnmarshalJSON accepts exactly one department ID or an explicit null.
+func (p *wirePrimaryDepartment) UnmarshalJSON(data []byte) error {
+	if p.present {
+		return ErrProtocol
+	}
+	p.present = true
+	return json.Unmarshal(data, &p.id)
 }
 
 type wireDepartment struct {
@@ -195,13 +211,23 @@ func validateSnapshot(response wireSnapshot, validation snapshotValidation) (Sna
 			seenDepartments[departmentID] = struct{}{}
 		}
 
+		primary := member.PrimaryDepartment
+		if primary.present != validation.options.IncludePrimaryDepartment {
+			return Snapshot{}, ErrProtocol
+		}
+		if primary.id != nil {
+			if _, direct := seenDepartments[*primary.id]; !direct {
+				return Snapshot{}, ErrProtocol
+			}
+		}
+
 		membershipEpoch, err := parseMembershipEpoch(member.MembershipEpoch, validation.options.IncludeMembershipEpoch)
 		if err != nil {
 			return Snapshot{}, ErrProtocol
 		}
 		members = append(members, Member{
 			UserID: *member.UserID, Name: *member.Name, AvatarURL: *member.AvatarURL,
-			Permissions: permissions, DepartmentIDs: departmentIDs,
+			Permissions: permissions, DepartmentIDs: departmentIDs, PrimaryDepartmentID: primary.id,
 			IsCompanyOwner: *member.IsCompanyOwner, MembershipEpoch: membershipEpoch,
 		})
 	}

@@ -315,6 +315,57 @@ func TestSnapshotRejectsInvalidUTF8InMemberID(t *testing.T) {
 	}
 }
 
+func TestSnapshotPrimaryDepartmentContract(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		request bool
+		field   string
+		want    string
+		invalid bool
+	}{
+		{name: "legacy"},
+		{name: "designated second", request: true, field: `,"primary_department_id":"dept-2"`, want: "dept-2"},
+		{name: "no designation", request: true, field: `,"primary_department_id":null`},
+		{name: "not requested", field: `,"primary_department_id":null`, invalid: true},
+		{name: "missing", request: true, invalid: true},
+		{name: "not direct", request: true, field: `,"primary_department_id":"other"`, invalid: true},
+		{name: "empty", request: true, field: `,"primary_department_id":""`, invalid: true},
+		{name: "wrong type", request: true, field: `,"primary_department_id":2`, invalid: true},
+		{name: "duplicate", request: true, field: `,"primary_department_id":null,"primary_department_id":"dept-1"`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(epochMemberBody(tc.field), `"department_ids":[]`, `"department_ids":["dept-1","dept-2"]`, 1)
+			client, _ := newPlainTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tokenPath {
+					writeToken(w)
+					return
+				}
+				fields := decodeRawObject(t, r)
+				if tc.request {
+					assertRawJSON(t, fields, "include_primary_department", `true`)
+				} else if _, exists := fields["include_primary_department"]; exists {
+					t.Error("unexpected primary department option")
+				}
+				writeJSON(w, http.StatusOK, body)
+			}))
+			snapshot, err := client.Snapshot(context.Background(), "org-1", []string{"user-1"}, Options{IncludePrimaryDepartment: tc.request})
+			if tc.invalid {
+				if !errors.Is(err, ErrProtocol) || len(snapshot.Members) != 0 {
+					t.Fatal("expected protocol error without member data")
+				}
+				return
+			}
+			if err != nil || len(snapshot.Members) != 1 {
+				t.Fatalf("expected one member, err = %v", err)
+			}
+			primary := snapshot.Members[0].PrimaryDepartmentID
+			if (primary == nil) != (tc.want == "") || (primary != nil && *primary != tc.want) {
+				t.Fatalf("expected primary department %q", tc.want)
+			}
+		})
+	}
+}
+
 func TestSnapshotMembershipEpochContract(t *testing.T) {
 	for _, test := range []struct {
 		name     string

@@ -31,7 +31,7 @@ func TestListPageMockProviderContractPendingInterop(t *testing.T) {
 		assertRawJSON(t, fields, "list_members", `true`)
 		assertRawJSON(t, fields, "limit", `100`)
 		assertRawJSON(t, fields, "include_departments", `false`)
-		for _, forbidden := range []string{"cursor", "include_membership_epoch", "allow_member_listing"} {
+		for _, forbidden := range []string{"cursor", "include_membership_epoch", "include_primary_department", "allow_member_listing"} {
 			if _, exists := fields[forbidden]; exists {
 				t.Errorf("forbidden request field %q present", forbidden)
 			}
@@ -60,16 +60,20 @@ func TestListPageExplicitBoundsAndOptionalFields(t *testing.T) {
 		assertRawJSON(t, fields, "limit", `256`)
 		assertRawJSON(t, fields, "include_departments", `true`)
 		assertRawJSON(t, fields, "include_membership_epoch", `true`)
-		writeJSON(response, http.StatusOK, `{"organization":{"id":"org-1","name":"Company"},"members":[{"user_id":"user-2","name":"User Two","avatar_url":"","permissions":[],"department_ids":["dept-1"],"is_company_owner":false,"membership_epoch":"9007199254740992"}],"departments":[{"id":"dept-1","name":"Team","parent_id":null}],"next_cursor":null}`)
+		assertRawJSON(t, fields, "include_primary_department", `true`)
+		writeJSON(response, http.StatusOK, `{"organization":{"id":"org-1","name":"Company"},"members":[{"user_id":"user-2","name":"User Two","avatar_url":"","permissions":[],"department_ids":["dept-1"],"is_company_owner":false,"membership_epoch":"9007199254740992","primary_department_id":"dept-1"}],"departments":[{"id":"dept-1","name":"Team","parent_id":null}],"next_cursor":null}`)
 	}))
 	snapshot, next, err := client.ListPage(context.Background(), "org-1", "user-1", 256, Options{
-		IncludeDepartments: true, IncludeMembershipEpoch: true,
+		IncludeDepartments: true, IncludeMembershipEpoch: true, IncludePrimaryDepartment: true,
 	})
 	if err != nil {
 		t.Fatalf("ListPage() error = %v", err)
 	}
 	if next != nil {
 		t.Fatalf("next = %q, want nil", *next)
+	}
+	if primary := snapshot.Members[0].PrimaryDepartmentID; primary == nil || *primary != "dept-1" {
+		t.Fatal("expected a designated direct department")
 	}
 	if snapshot.Members[0].MembershipEpoch != "9007199254740992" || len(snapshot.Departments) != 1 {
 		t.Fatalf("snapshot = %#v", snapshot)

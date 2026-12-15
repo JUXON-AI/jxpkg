@@ -54,6 +54,9 @@ type Options struct {
 	// IncludeMembershipEpoch requires every returned member to carry a
 	// canonical positive decimal membership epoch restricted to int64.
 	IncludeMembershipEpoch bool
+	// IncludePrimaryDepartment requests the designated direct department for each member.
+	// It works independently of IncludeDepartments on Snapshot and ListPage.
+	IncludePrimaryDepartment bool
 }
 
 // Organization is an organization identity returned by a snapshot or bounded
@@ -84,6 +87,8 @@ type Member struct {
 	// MembershipEpoch is a canonical positive decimal string when requested.
 	// It remains absent from JSON when the option was not requested.
 	MembershipEpoch string `json:"membership_epoch,omitempty"`
+	// PrimaryDepartmentID is nil when not requested or no direct department is designated.
+	PrimaryDepartmentID *string `json:"primary_department_id,omitempty"`
 }
 
 // Department is one node of the optional organization department tree.
