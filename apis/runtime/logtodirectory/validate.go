@@ -33,29 +33,59 @@ type wireOrganization struct {
 }
 
 type wireMember struct {
-	UserID            *string               `json:"user_id"`
-	Name              *string               `json:"name"`
-	AvatarURL         *string               `json:"avatar_url"`
-	Permissions       strictStrings         `json:"permissions"`
-	DepartmentIDs     strictStrings         `json:"department_ids"`
-	IsCompanyOwner    *bool                 `json:"is_company_owner"`
-	MembershipEpoch   json.RawMessage       `json:"membership_epoch"`
-	PrimaryDepartment wirePrimaryDepartment `json:"primary_department_id"`
+	Supervisor        wireSupervisor     `json:"supervisor"`
+	UserID            *string            `json:"user_id"`
+	Name              *string            `json:"name"`
+	AvatarURL         *string            `json:"avatar_url"`
+	Permissions       strictStrings      `json:"permissions"`
+	DepartmentIDs     strictStrings      `json:"department_ids"`
+	IsCompanyOwner    *bool              `json:"is_company_owner"`
+	MembershipEpoch   json.RawMessage    `json:"membership_epoch"`
+	PrimaryDepartment wireOptionalString `json:"primary_department_id"`
 }
 
 // Keep an explicit null distinct from a missing or repeated opt-in field.
-type wirePrimaryDepartment struct {
+type wireSupervisor struct {
 	present bool
-	id      *string
+	value   *Supervisor
 }
 
-// UnmarshalJSON accepts exactly one department ID or an explicit null.
-func (p *wirePrimaryDepartment) UnmarshalJSON(data []byte) error {
+// UnmarshalJSON rejects repeated fields and incomplete reporting contacts.
+func (w *wireSupervisor) UnmarshalJSON(data []byte) error {
+	if w.present {
+		return ErrProtocol
+	}
+	w.present = true
+	var contact *struct {
+		UserID wireOptionalString `json:"user_id"`
+		Name   wireOptionalString `json:"name"`
+		Source wireOptionalString `json:"source"`
+	}
+	if err := strictJSON(data, &contact); err != nil {
+		return err
+	}
+	if contact == nil {
+		return nil
+	}
+	if contact.UserID.value == nil || contact.Name.value == nil || contact.Source.value == nil {
+		return ErrProtocol
+	}
+	w.value = &Supervisor{UserID: *contact.UserID.value, Name: *contact.Name.value, Source: SupervisorSource(*contact.Source.value)}
+	return nil
+}
+
+type wireOptionalString struct {
+	present bool
+	value   *string
+}
+
+// UnmarshalJSON accepts exactly one string or an explicit null.
+func (p *wireOptionalString) UnmarshalJSON(data []byte) error {
 	if p.present {
 		return ErrProtocol
 	}
 	p.present = true
-	return json.Unmarshal(data, &p.id)
+	return json.Unmarshal(data, &p.value)
 }
 
 type wireDepartment struct {
@@ -211,12 +241,23 @@ func validateSnapshot(response wireSnapshot, validation snapshotValidation) (Sna
 			seenDepartments[departmentID] = struct{}{}
 		}
 
+		if member.Supervisor.present != validation.options.IncludeSupervisor {
+			return Snapshot{}, ErrProtocol
+		}
+		contact := member.Supervisor.value
+		if contact != nil && (contact.UserID == *member.UserID || !canonicalValue(contact.UserID, maxMemberIDRunes) ||
+			!displayValue(contact.Name, 128, false) || (contact.Source != DirectManager && contact.Source != DepartmentLeader)) {
+			return Snapshot{}, ErrProtocol
+		}
 		primary := member.PrimaryDepartment
 		if primary.present != validation.options.IncludePrimaryDepartment {
 			return Snapshot{}, ErrProtocol
 		}
-		if primary.id != nil {
-			if _, direct := seenDepartments[*primary.id]; !direct {
+		if contact != nil && contact.Source == DepartmentLeader && (len(departmentIDs) == 0 || primary.present && primary.value == nil) {
+			return Snapshot{}, ErrProtocol
+		}
+		if primary.value != nil {
+			if _, direct := seenDepartments[*primary.value]; !direct {
 				return Snapshot{}, ErrProtocol
 			}
 		}
@@ -227,7 +268,7 @@ func validateSnapshot(response wireSnapshot, validation snapshotValidation) (Sna
 		}
 		members = append(members, Member{
 			UserID: *member.UserID, Name: *member.Name, AvatarURL: *member.AvatarURL,
-			Permissions: permissions, DepartmentIDs: departmentIDs, PrimaryDepartmentID: primary.id,
+			Permissions: permissions, DepartmentIDs: departmentIDs, PrimaryDepartmentID: primary.value, Supervisor: contact,
 			IsCompanyOwner: *member.IsCompanyOwner, MembershipEpoch: membershipEpoch,
 		})
 	}
