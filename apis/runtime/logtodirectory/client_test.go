@@ -530,3 +530,62 @@ func mustJSON(t *testing.T, value any) string {
 	}
 	return string(document)
 }
+
+func TestSupervisorProjection(t *testing.T) {
+	const direct = `,"supervisor":{"user_id":"manager","name":"林经理","source":"direct_manager"}`
+	for _, tc := range []struct {
+		name, field, source                       string
+		unrequested, invalid, department, primary bool
+	}{
+		{name: "manager", field: direct, source: "direct_manager"},
+		{name: "duplicate nested id", field: strings.Replace(direct, `"user_id":`, `"user_id":"other","user_id":`, 1), invalid: true},
+		{name: "no departments", field: strings.Replace(direct, "direct_manager", "department_leader", 1), invalid: true},
+		{name: "no primary", department: true, primary: true, field: strings.Replace(direct, "direct_manager", "department_leader", 1) + `,"primary_department_id":null`, invalid: true},
+		{name: "department", department: true, field: strings.Replace(direct, "direct_manager", "department_leader", 1), source: "department_leader"},
+		{name: "none", field: `,"supervisor":null`},
+		{name: "missing", invalid: true},
+		{name: "self", field: strings.Replace(direct, "manager", "user-1", 1), invalid: true},
+		{name: "bad origin", field: strings.Replace(direct, "direct_manager", "other", 1), invalid: true},
+		{name: "unexpected", field: direct, unrequested: true, invalid: true},
+		{name: "duplicate", field: direct + direct, invalid: true},
+		{name: "empty name", field: strings.Replace(direct, "林经理", "", 1), invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := newPlainTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tokenPath {
+					writeToken(w)
+					return
+				}
+				fields := decodeRawObject(t, r)
+				if !tc.unrequested {
+					assertRawJSON(t, fields, "include_supervisor", `true`)
+				} else if _, ok := fields["include_supervisor"]; ok {
+					t.Error("unexpected supervisor request")
+				}
+				body := epochMemberBody(tc.field)
+				if tc.department {
+					body = strings.Replace(body, `"department_ids":[]`, `"department_ids":["d"]`, 1)
+				}
+				writeJSON(w, http.StatusOK, body)
+			}))
+			got, err := client.Snapshot(t.Context(), "org-1", []string{"user-1"}, Options{IncludeSupervisor: !tc.unrequested, IncludePrimaryDepartment: tc.primary})
+			if tc.invalid {
+				if !errors.Is(err, ErrProtocol) || len(got.Members) > 0 {
+					t.Fatal("accepted invalid supervisor")
+				}
+				return
+			}
+			if err != nil || len(got.Members) != 1 {
+				t.Fatalf("snapshot: %v", err)
+			}
+			s := got.Members[0].Supervisor
+			if (s == nil) != (tc.source == "") || s != nil && (string(s.Source) != tc.source || s.UserID != "manager" || s.Name != "林经理") {
+				t.Fatal("wrong reporting contact")
+			}
+		})
+	}
+	client, _ := newPlainTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected listing") }))
+	if _, _, err := client.ListPage(t.Context(), "org-1", "", 10, Options{IncludeSupervisor: true}); !errors.Is(err, ErrProtocol) {
+		t.Fatal("listing should reject supervisor projection")
+	}
+}

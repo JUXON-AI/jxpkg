@@ -57,6 +57,7 @@ type snapshotRequest struct {
 	IncludeDepartments       bool     `json:"include_departments"`
 	IncludeMembershipEpoch   bool     `json:"include_membership_epoch,omitempty"`
 	IncludePrimaryDepartment bool     `json:"include_primary_department,omitempty"`
+	IncludeSupervisor        bool     `json:"include_supervisor,omitempty"`
 }
 
 type listPageRequest struct {
@@ -170,6 +171,7 @@ func (client *Client) Snapshot(ctx context.Context, organizationID string, userI
 		IncludeDepartments:       options.IncludeDepartments,
 		IncludeMembershipEpoch:   options.IncludeMembershipEpoch,
 		IncludePrimaryDepartment: options.IncludePrimaryDepartment,
+		IncludeSupervisor:        options.IncludeSupervisor,
 	})
 	if err != nil {
 		return Snapshot{}, ErrUnavailable
@@ -207,7 +209,7 @@ func (client *Client) ListPage(ctx context.Context, organizationID, cursor strin
 	if !client.ready(ctx) {
 		return Snapshot{}, nil, ErrUnavailable
 	}
-	if !canonicalValue(organizationID, maxOrganizationIDRunes) {
+	if options.IncludeSupervisor || !canonicalValue(organizationID, maxOrganizationIDRunes) {
 		return Snapshot{}, nil, ErrProtocol
 	}
 	if cursor != "" && !canonicalValue(cursor, maxMemberIDRunes) {

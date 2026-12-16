@@ -57,6 +57,29 @@ type Options struct {
 	// IncludePrimaryDepartment requests the designated direct department for each member.
 	// It works independently of IncludeDepartments on Snapshot and ListPage.
 	IncludePrimaryDepartment bool
+	// IncludeSupervisor opts into the reporting contact for identified members.
+	// It is supported only by Snapshot, never by directory listing.
+	IncludeSupervisor bool
+}
+
+// SupervisorSource identifies how the reporting contact was determined.
+type SupervisorSource string
+
+const (
+	// DirectManager denotes a direct user-level reporting relationship.
+	DirectManager SupervisorSource = "direct_manager"
+	// DepartmentLeader denotes the sole eligible primary department leader.
+	DepartmentLeader SupervisorSource = "department_leader"
+)
+
+// Supervisor is an active reporting contact visible to the requesting application.
+type Supervisor struct {
+	// UserID is a Logto user ID in the same organization as the member.
+	UserID string `json:"user_id"`
+	// Name is the contact's current display name.
+	Name string `json:"name"`
+	// Source distinguishes a direct manager from a unique primary department leader.
+	Source SupervisorSource `json:"source"`
 }
 
 // Organization is an organization identity returned by a snapshot or bounded
@@ -87,6 +110,8 @@ type Member struct {
 	// MembershipEpoch is a canonical positive decimal string when requested.
 	// It remains absent from JSON when the option was not requested.
 	MembershipEpoch string `json:"membership_epoch,omitempty"`
+	// Supervisor is nil if not requested or no unambiguous contact was returned.
+	Supervisor *Supervisor `json:"supervisor,omitempty"`
 	// PrimaryDepartmentID is nil when not requested or no direct department is designated.
 	PrimaryDepartmentID *string `json:"primary_department_id,omitempty"`
 }
