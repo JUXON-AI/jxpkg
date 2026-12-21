@@ -80,6 +80,10 @@ type Item[I ~string] struct {
 	VisibleUntil   *time.Time `json:"visible_until,omitempty"`
 	ReadAt         *time.Time `json:"read_at,omitempty"`
 	RecipientCount int64      `json:"recipient_count,omitempty"`
+	// ReadCount is the number of unique readers, present only in sent pages.
+	ReadCount *int64 `json:"read_count,omitempty"`
+	// LastReadAt is the most recent first read, omitted if nobody has read the message.
+	LastReadAt *time.Time `json:"last_read_at,omitempty"`
 }
 
 // Page is a cursor page or unread count.
