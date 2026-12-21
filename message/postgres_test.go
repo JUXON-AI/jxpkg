@@ -114,7 +114,24 @@ func TestPostgres(t *testing.T) {
 	if p, e := List(tx, user, Query[string]{View: "unread"}); e != nil || p.Unread != 1 {
 		t.Fatal("unread", e)
 	}
+	read := Query[string]{View: "inbox", Filter: "read"}
+	if p, e := List(tx, user, read); e != nil || len(p.Items) != 1 || p.Items[0].ID != broadcast.ID || p.Items[0].ReadAt == nil {
+		t.Fatal("read broadcast only", e)
+	}
+	if e := Read(tx, user, first.ID); e != nil {
+		t.Fatal(e)
+	}
+	if p, e := List(tx, user, read); e != nil || len(p.Items) != 2 || p.Items[0].ID != first.ID || p.Items[0].ReadAt == nil {
+		t.Fatal("mixed read messages", e)
+	}
+	read.Before = first.ID
+	if p, e := List(tx, user, read); e != nil || len(p.Items) != 1 || p.Items[0].ID != broadcast.ID {
+		t.Fatal("read cursor", e)
+	}
 	user.Subject = "other"
+	if p, e := List(tx, user, Query[string]{View: "inbox", Filter: "read"}); e != nil || len(p.Items) != 0 {
+		t.Fatal("receipt must not grant access", e)
+	}
 	if err := Read(tx, user, first.ID); !errors.Is(err, ErrDenied) {
 		t.Fatal("wrong user", err)
 	}
