@@ -67,7 +67,7 @@ func TestPostgres(t *testing.T) {
 	for _, stmt := range []string{
 		"CREATE SCHEMA inbox_test; SET LOCAL search_path TO inbox_test",
 		string(ddl),
-		"CREATE VIEW jx_message_identity AS SELECT 2::bigint AS uin,'example' AS issuer,'member' AS subject,now() AS created_at",
+		"CREATE VIEW jx_message_identity AS SELECT 2::bigint AS uin,'example' AS issuer,'member' AS subject,now() AS created_at UNION ALL SELECT 3,'example','another',now()",
 		"INSERT INTO jx_message_template(name,message_type,title_template,body_template,event) VALUES ('Alert','System','{{title}}','Notice',NULL),('Reply','Ticket','{{title}}','View thread','reply')",
 	} {
 		if err := tx.Exec(stmt).Error; err != nil {
@@ -106,6 +106,21 @@ func TestPostgres(t *testing.T) {
 	if e != nil || len(page.Items) != 2 || page.Items[0].Reference != "case_7" || page.Items[0].Event != "reply" {
 		t.Fatal("inbox", e)
 	}
+	for _, item := range page.Items {
+		if item.ReadCount != nil || item.LastReadAt != nil {
+			t.Fatal("inbox exposed publication statistics")
+		}
+	}
+	sent := Query[string]{View: "sent"}
+	initial, e := List(tx, admin, sent)
+	if e != nil || len(initial.Items) != 2 {
+		t.Fatal("sent", e)
+	}
+	for _, item := range initial.Items {
+		if item.ReadCount == nil || *item.ReadCount != 0 || item.LastReadAt != nil {
+			t.Fatal("unread delivery counted as read")
+		}
+	}
 	for range 2 {
 		if err := Read(tx, user, broadcast.ID); err != nil {
 			t.Fatal(err)
@@ -127,6 +142,33 @@ func TestPostgres(t *testing.T) {
 	read.Before = first.ID
 	if p, e := List(tx, user, read); e != nil || len(p.Items) != 1 || p.Items[0].ID != broadcast.ID {
 		t.Fatal("read cursor", e)
+	}
+	other := Principal{UIN: 3, Issuer: "example", Subject: "another", CanPublish: true}
+	if p, e := List(tx, other, sent); e != nil || len(p.Items) != 0 {
+		t.Fatal("another publisher's statistics", e)
+	}
+	if e := Read(tx, other, broadcast.ID); e != nil {
+		t.Fatal(e)
+	}
+	latest, e := List(tx, other, Query[string]{View: "inbox"})
+	if e != nil || len(latest.Items) != 1 || latest.Items[0].ReadAt == nil {
+		t.Fatal("second reader", e)
+	}
+	if e := Read(tx, user, broadcast.ID); e != nil {
+		t.Fatal(e)
+	}
+	updated, e := List(tx, admin, sent)
+	if e != nil || len(updated.Items) != 2 || updated.Items[0].ID != first.ID || updated.Items[0].ReadCount == nil || *updated.Items[0].ReadCount != 1 || updated.Items[0].LastReadAt == nil {
+		t.Fatal("direct read statistics", e)
+	}
+	sent.Before = first.ID
+	older, e := List(tx, admin, sent)
+	if e != nil || len(older.Items) != 1 || older.Items[0].ID != broadcast.ID {
+		t.Fatal("sent cursor", e)
+	}
+	item := older.Items[0]
+	if item.ReadCount == nil || *item.ReadCount != 2 || item.LastReadAt == nil || !item.LastReadAt.Equal(*latest.Items[0].ReadAt) {
+		t.Fatal("distinct broadcast readers and latest first read")
 	}
 	user.Subject = "other"
 	if p, e := List(tx, user, Query[string]{View: "inbox", Filter: "read"}); e != nil || len(p.Items) != 0 {

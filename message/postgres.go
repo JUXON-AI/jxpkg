@@ -249,7 +249,7 @@ func List[I ~string](db *gorm.DB, actor Principal, q Query[I]) (out Page[I], err
 	}
 	const size = 20
 	const fields = `m.id::text AS id,m.template_id::text AS template_id,t.message_type,t.event,m.reference,m.title,m.body,m.audience,m.audience_scope,m.publisher_uin,m.created_at,m.publish_at,m.visible_from,m.visible_until`
-	query := db.Table("jx_message m").Joins("JOIN jx_message_template t ON t.id=m.template_id")
+	var query *gorm.DB
 	switch q.View {
 	case "recipients":
 		if !validID(q.MessageID) {
@@ -273,10 +273,19 @@ func List[I ~string](db *gorm.DB, actor Principal, q Query[I]) (out Page[I], err
 		err = db.Table("jx_message_template").Select(messageTemplateFields).Where("event IS NULL").Order("jx_message_template.id").Scan(&out.Templates).Error
 		return out, err
 	case "sent":
-		query = query.Select(fields+",m.recipient_count").Where("m.publisher_uin=?", actor.UIN).Order("m.id DESC").Limit(size + 1)
+		// Page the publisher's messages before looking up receipts. The primary key
+		// (message_id, recipient_uin) guarantees one row per reader.
+		sent := db.Table("jx_message").Where("publisher_uin=?", actor.UIN).Order("id DESC").Limit(size + 1)
 		if q.Before != "" {
-			query = query.Where("m.id<?", q.Before)
+			sent = sent.Where("id<?", q.Before)
 		}
+		query = db.Table("(?) AS m", sent).
+			Select(fields + ",m.recipient_count,stats.read_count,stats.last_read_at").
+			Joins("JOIN jx_message_template t ON t.id=m.template_id").
+			Joins(`CROSS JOIN LATERAL (
+ SELECT count(*) AS read_count,max(r.read_at) AS last_read_at
+ FROM jx_message_recipient r WHERE r.message_id=m.id AND r.read_at IS NOT NULL
+) stats`).Order("m.id DESC")
 	case "unread", "inbox":
 		args := []any{actor.UIN, actor.Issuer, actor.Subject}
 		if q.View == "unread" {
