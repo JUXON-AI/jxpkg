@@ -31,8 +31,10 @@ const messageFeed = `WITH viewer AS MATERIALIZED (
 
 const unexpiredMessage = "(visible_until IS NULL OR visible_until>statement_timestamp())"
 
-const unreadBroadcast = `NOT EXISTS (SELECT 1 FROM jx_message_recipient r
+const readBroadcast = `EXISTS (SELECT 1 FROM jx_message_recipient r
  WHERE r.recipient_uin=(SELECT uin FROM viewer) AND r.audience='all' AND r.message_id=b.message_id)`
+
+const unreadBroadcast = "NOT " + readBroadcast
 
 const unreadMessages = messageFeed + `SELECT
  (SELECT count(*) FROM direct WHERE read_at IS NULL AND ` + unexpiredMessage + `) +
@@ -298,6 +300,9 @@ func List[I ~string](db *gorm.DB, actor Principal, q Query[I]) (out Page[I], err
 		case "unread":
 			direct += " AND read_at IS NULL"
 			broadcasts += " AND " + unreadBroadcast
+		case "read":
+			direct += " AND read_at IS NOT NULL"
+			broadcasts += " AND " + readBroadcast
 		case "selected":
 			broadcasts = "FALSE"
 		case "broadcast":
