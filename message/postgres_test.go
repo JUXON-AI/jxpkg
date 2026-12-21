@@ -1,0 +1,121 @@
+package message
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func TestInputAndPrivileges(t *testing.T) {
+	in := Publication[string]{OperationKey: "order_1234567890", TemplateID: "1", Variables: map[string]string{}, Audience: "selected", Recipients: []string{"2"}}
+	if err := in.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"0", "-1", "02", "2", "9223372036854775808"} {
+		bad := in
+		bad.Recipients = []string{"2", id}
+		if !errors.Is(bad.Validate(), ErrInvalid) {
+			t.Fatal(id)
+		}
+	}
+	user := Principal{UIN: 2, Issuer: "example", Subject: "member"}
+	if _, err := Publish(nil, user, in); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"templates", "sent", "recipients"} {
+		if _, err := List(nil, user, Query[string]{View: view}); !errors.Is(err, ErrDenied) {
+			t.Fatal(err)
+		}
+	}
+	if err := Read(nil, user, "01"); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	if _, err := Notify(nil, Event{}); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+func TestPostgres(t *testing.T) {
+	dsn := os.Getenv("JX_MESSAGE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable loopback *_test database")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || cfg.Host != "127.0.0.1" || !strings.HasSuffix(cfg.Database, "_test") {
+		t.Fatal("requires loopback *_test")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	ddl, err := Files.ReadFile("schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		"CREATE SCHEMA inbox_test; SET LOCAL search_path TO inbox_test",
+		string(ddl),
+		"CREATE VIEW jx_message_identity AS SELECT 2::bigint AS uin,'example' AS issuer,'member' AS subject,now() AS created_at",
+		"INSERT INTO jx_message_template(name,message_type,title_template,body_template,event) VALUES ('Alert','System','{{title}}','Notice',NULL),('Reply','Ticket','{{title}}','View thread','reply')",
+	} {
+		if err := tx.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin := Principal{UIN: 1, Issuer: "example", Subject: "admin", CanPublish: true}
+	user := Principal{UIN: 2, Issuer: "example", Subject: "member"}
+	vars := map[string]string{"title": "Test"}
+	in := Publication[string]{OperationKey: "admin_1234567890", TemplateID: "2", Variables: vars, Audience: "all"}
+	if _, e := Publish(tx, admin, in); !errors.Is(e, ErrInvalid) {
+		t.Fatal("manual event", e)
+	}
+	in.TemplateID = "1"
+	broadcast, err := Publish(tx, admin, in)
+	if err != nil || broadcast.ID == "" {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := tx.Raw("SELECT count(*) FROM jx_message_recipient").Row().Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("eager fanout", err)
+	}
+	event := Event{Name: "reply", Publisher: 1, Recipient: 2, Key: "reply_1234567890", Reference: "case_7", Variables: vars}
+	first, err := Notify(tx, event)
+	if err != nil || first.RecipientCount != 1 {
+		t.Fatal("delivery", err)
+	}
+	if again, e := Notify(tx, event); e != nil || again != first {
+		t.Fatal("retry", e)
+	}
+	event.Reference = "case_9"
+	if _, e := Notify(tx, event); !errors.Is(e, ErrConflict) {
+		t.Fatal("conflict", e)
+	}
+	page, e := List(tx, user, Query[string]{View: "inbox", Filter: "unread"})
+	if e != nil || len(page.Items) != 2 || page.Items[0].Reference != "case_7" || page.Items[0].Event != "reply" {
+		t.Fatal("inbox", e)
+	}
+	for range 2 {
+		if err := Read(tx, user, broadcast.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, e := List(tx, user, Query[string]{View: "unread"}); e != nil || p.Unread != 1 {
+		t.Fatal("unread", e)
+	}
+	user.Subject = "other"
+	if err := Read(tx, user, first.ID); !errors.Is(err, ErrDenied) {
+		t.Fatal("wrong user", err)
+	}
+}
