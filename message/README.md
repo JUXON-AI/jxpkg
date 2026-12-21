@@ -13,7 +13,7 @@ WZWX、MCPHub 和 OA 可以在各自数据库、账号和权限体系内使用�
 
 ## Web 接入
 
-`web/` 提供 React 19 源码，随 Go 模块一起版本化。运行 `go mod vendor` 后将前端别名 `@jx-message` 指向 `vendor/github.com/JUXON-AI/jxpkg/message/web`，同时把该目录加入 Tailwind 4 的 `@source` 和前端容器构建上下文。独立 Web 项目也可固定相同版本取得该目录。使用宿主已有的 BoardUI 主题与源码别名 `@/components`、`@/utils`，依赖 React Query 5、Remix Icon 4 及 BoardUI 的按钮、头像、弹窗、分段选择、表单、Popover 和 template-copy。
+`web/` 提供 React 19 源码，随 Go 模块一起版本化。运行 `go mod vendor` 后将前端别名 `@jx-message` 指向 `vendor/github.com/JUXON-AI/jxpkg/message/web`，同时把该目录加入 Tailwind 4 的 `@source` 和前端容器构建上下文。独立 Web 项目也可固定相同版本取得该目录。使用宿主已有的 BoardUI 主题与源码别名 `@/components`、`@/utils`，依赖 React Query 5、Remix Icon 4 及 BoardUI 的按钮、头像、Chip、弹窗、Tabs、Skeleton、表单、Popover 和 template-copy。
 
 - 在 QueryClientProvider 下提供 `client.ts` 的 MessageProvider，按 MessageClient 接口注入查询、已读、发布请求、缓存键、日期、变量名称和页面跳转。缓存键应隔离当前服务、用户及租户，切换用户时重置组件状态。
 - 导航栏调用 `useMessages(uin, "unread")`，将同一计数传给 MessagePreview 和 Inbox。铃铛展开时才查未读列表，显示最近三条。详情 action 由宿主根据允许的事件类型映射到受保护的页面或对话框。

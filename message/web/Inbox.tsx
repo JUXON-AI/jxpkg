@@ -10,7 +10,11 @@ import { useMessageDetail } from "./MessagePreview";
 import { Button } from "@/components/base/buttons/button";
 import { useMessageClient, useMessages } from "./client";
 
-export function Inbox({ uin, unread }: { uin: string; unread?: number }) {
+export function Inbox({ uin, unread, emptyHints }: {
+  uin: string;
+  unread?: number;
+  emptyHints?: Partial<Record<NotificationCenterTab, string>>;
+}) {
   const { messageKey } = useMessageClient();
   const panel = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<NotificationCenterTab>("all");
@@ -52,9 +56,10 @@ export function Inbox({ uin, unread }: { uin: string; unread?: number }) {
     <>
       <NotificationCenter
         ref={panel}
-        className="mx-auto scroll-mt-4"
+        className="scroll-mt-4"
         tab={tab}
         unreadCount={unread}
+        emptyHints={emptyHints}
         notifications={notifications}
         onTabChange={(nextTab) => {
           setTab(nextTab);
@@ -62,17 +67,9 @@ export function Inbox({ uin, unread }: { uin: string; unread?: number }) {
         }}
         refreshing={page.isFetching}
         onRefresh={() => void cache.invalidateQueries({ queryKey: messageKey(uin) })}
-        emptyMessage={
-          page.isPending
-            ? "正在加载…"
-            : page.isError
-              ? "读取失败，请刷新重试。"
-              : history.length
-                ? "本页已无消息"
-                : tab === "unread"
-                  ? "没有未读消息"
-                  : "暂无消息"
-        }
+        loading={page.isPending}
+        failed={page.isError}
+        onFirstPage={history.length ? () => changePage([]) : undefined}
         onOpen={(id) => {
           const item = items.find((row) => row.id === id);
           if (item) openMessage(item);
