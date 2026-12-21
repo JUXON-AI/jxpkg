@@ -128,6 +128,8 @@ snapshot, err := client.Snapshot(ctx, organizationID, userIDs, logtodirectory.Op
 
 `Options.IncludePrimaryDepartment` 让 `Snapshot` 和 `ListPage` 请求成员在所选组织的主部门，无需同时请求部门树。对应的 `Member.PrimaryDepartmentID` 仅接受直属部门中的 ID，明确未设置时为 `nil`。默认不请求，兼容原有目录服务。启用前须确认服务端已支持该选项，启用后若字段缺失、重复或指向其他部门，将返回 `ErrProtocol`。共享 SDK 负责在两个目录入口统一校验这项协议，业务服务不需要自行解析目录响应。
 
+`Options.IncludeDepartmentLeaders` 和 `IncludeDepartments` 一起用于允许列举成员的 `Snapshot`。每个部门的 `Department.Leaders` 列出当前应用可见的全部直属部门负责人，不包含上级部门。未请求时为 nil，无负责人时为空数组。请求后缺失字段、重复人员或单部门超出 200 人时返回 `ErrProtocol`。
+
 `Options.IncludeSupervisor` 仅用于按用户 ID 查询的 `Snapshot`。在支持该选项并允许成员查询的目录服务上，`Member.Supervisor` 返回同一组织内可见的直属上级，缺失时取唯一可选的主部门负责人。没有明确人选时返回 `nil`。共享 SDK 校验人员、来源及主部门的一致性，默认请求保持兼容。
 
 `ListPage` 使用同一 snapshot path 的单页列出契约；SDK 与配套 Logto handler 已通过本地 HTTPS、数据库联合测试及独立复审。使用前仍须部署配套 provider，并在 provider registry 为该 workload 显式启用 `allowMemberListing`；省略时禁止列出。SDK 不提供 capability 覆盖或跨页聚合，调用方须自行设置完整性、人数、页数和总时限。

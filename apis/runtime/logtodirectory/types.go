@@ -51,6 +51,9 @@ type Options struct {
 	// IncludeDepartments requests the organization's department tree and
 	// validates member department references against it.
 	IncludeDepartments bool
+	// IncludeDepartmentLeaders returns all admitted direct leaders for each
+	// department. Requires IncludeDepartments and a listing-enabled Snapshot.
+	IncludeDepartmentLeaders bool
 	// IncludeMembershipEpoch requires every returned member to carry a
 	// canonical positive decimal membership epoch restricted to int64.
 	IncludeMembershipEpoch bool
@@ -116,6 +119,12 @@ type Member struct {
 	PrimaryDepartmentID *string `json:"primary_department_id,omitempty"`
 }
 
+// Leader is one eligible department leader, deduplicated by user ID.
+type Leader struct {
+	UserID string `json:"user_id"`
+	Name   string `json:"name"`
+}
+
 // Department is one node of the optional organization department tree.
 type Department struct {
 	// ID is the Logto department identifier.
@@ -124,6 +133,8 @@ type Department struct {
 	Name string `json:"name"`
 	// ParentID is the current parent department; nil denotes a root department.
 	ParentID *string `json:"parent_id"`
+	// Leaders is nil unless requested. An empty slice means no eligible leaders.
+	Leaders []Leader `json:"leaders,omitempty"`
 }
 
 // Snapshot is one bounded workload-directory result.
