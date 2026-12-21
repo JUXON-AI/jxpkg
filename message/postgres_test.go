@@ -27,6 +27,15 @@ func TestInputAndPrivileges(t *testing.T) {
 	if _, err := Publish(nil, user, in); !errors.Is(err, ErrDenied) {
 		t.Fatal(err)
 	}
+	if _, err := PublishWithReference(nil, user, in, "case_7"); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{strings.Repeat("x", 256), "a\x00b", "\xff"} {
+		admin := Principal{UIN: 1, Issuer: "example", Subject: "admin", CanPublish: true}
+		if _, err := PublishWithReference(nil, admin, in, invalid); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+	}
 	for _, view := range []string{"templates", "sent", "recipients"} {
 		if _, err := List(nil, user, Query[string]{View: view}); !errors.Is(err, ErrDenied) {
 			t.Fatal(err)
@@ -82,9 +91,16 @@ func TestPostgres(t *testing.T) {
 		t.Fatal("manual event", e)
 	}
 	in.TemplateID = "1"
-	broadcast, err := Publish(tx, admin, in)
+	ref := strings.Repeat("x", 255)
+	broadcast, err := PublishWithReference(tx, admin, in, ref)
 	if err != nil || broadcast.ID == "" {
 		t.Fatal(err)
+	}
+	if retry, err := PublishWithReference(tx, admin, in, ref); err != nil || retry != broadcast {
+		t.Fatal("publication replay", err)
+	}
+	if _, err := PublishWithReference(tx, admin, in, "different"); !errors.Is(err, ErrConflict) {
+		t.Fatal("changed reference", err)
 	}
 	var rows int
 	if err := tx.Raw("SELECT count(*) FROM jx_message_recipient").Row().Scan(&rows); err != nil || rows != 0 {
@@ -103,7 +119,7 @@ func TestPostgres(t *testing.T) {
 		t.Fatal("conflict", e)
 	}
 	page, e := List(tx, user, Query[string]{View: "inbox", Filter: "unread"})
-	if e != nil || len(page.Items) != 2 || page.Items[0].Reference != "case_7" || page.Items[0].Event != "reply" {
+	if e != nil || len(page.Items) != 2 || page.Items[0].Reference != "case_7" || page.Items[0].Event != "reply" || page.Items[1].Reference != ref {
 		t.Fatal("inbox", e)
 	}
 	for _, item := range page.Items {
