@@ -589,3 +589,52 @@ func TestSupervisorProjection(t *testing.T) {
 		t.Fatal("listing should reject supervisor projection")
 	}
 }
+
+func TestDepartmentLeaders(t *testing.T) {
+	const pair = `[{"user_id":"l1","name":"李"},{"user_id":"l2","name":"王"}]`
+	opts := Options{IncludeDepartments: true, IncludeDepartmentLeaders: true}
+	client, _ := newPlainTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == tokenPath {
+			writeToken(w)
+			return
+		}
+		assertRawJSON(t, decodeRawObject(t, r), "include_department_leaders", "true")
+		body := strings.Replace(validSnapshotBody, `"name":"Root"`, `"name":"Root","leaders":[]`, 1)
+		writeJSON(w, http.StatusOK, strings.Replace(body, `"name":"Team"`, `"name":"Team","leaders":`+pair, 1))
+	}))
+	got, err := client.Snapshot(t.Context(), "org-1", []string{"user-1"}, opts)
+	if err != nil || len(got.Departments) != 2 || got.Departments[0].Leaders == nil || len(got.Departments[1].Leaders) != 2 || got.Departments[1].Leaders[1].UserID != "l2" {
+		t.Fatalf("department leaders: %v %+v", err, got.Departments)
+	}
+	if _, _, err := client.ListPage(t.Context(), "org-1", "", 10, opts); !errors.Is(err, ErrProtocol) {
+		t.Fatal("must reject listing")
+	}
+	if _, err := client.Snapshot(t.Context(), "org-1", nil, Options{IncludeDepartmentLeaders: true}); !errors.Is(err, ErrProtocol) {
+		t.Fatal("must require tree")
+	}
+	for _, value := range []string{"", "null", `[null]`, `[{"user_id":"l"}]`, strings.Replace(pair, "l2", "l1", 1)} {
+		if _, err := validateLeaders(json.RawMessage(value), true); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("accepted %s", value)
+		}
+	}
+	if _, err := validateLeaders(json.RawMessage(pair), false); !errors.Is(err, ErrProtocol) {
+		t.Fatal("unsolicited list")
+	}
+}
+
+func TestDepartmentLeaderLimit(t *testing.T) {
+	leaders := make([]Leader, 201)
+	for i := range leaders {
+		leaders[i] = Leader{UserID: fmt.Sprintf("leader-%d", i), Name: "负责人"}
+	}
+	for _, n := range []int{100, 101, 200, 201} {
+		data, err := json.Marshal(leaders[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := validateLeaders(data, true)
+		if n <= 200 && (err != nil || len(got) != n) || n > 200 && !errors.Is(err, ErrProtocol) {
+			t.Fatalf("%d leaders: %d returned, %v", n, len(got), err)
+		}
+	}
+}

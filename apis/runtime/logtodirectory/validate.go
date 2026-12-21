@@ -88,10 +88,38 @@ func (p *wireOptionalString) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &p.value)
 }
 
+func validateLeaders(data json.RawMessage, requested bool) ([]Leader, error) {
+	if !requested {
+		if data != nil {
+			return nil, ErrProtocol
+		}
+		return nil, nil
+	}
+	var rows []struct {
+		UserID *string `json:"user_id"`
+		Name   *string `json:"name"`
+	}
+	if strictJSON(data, &rows) != nil || rows == nil || len(rows) > 200 {
+		return nil, ErrProtocol
+	}
+	seen := make(map[string]bool, len(rows))
+	leaders := make([]Leader, 0, len(rows))
+	for _, row := range rows {
+		if row.UserID == nil || !canonicalValue(*row.UserID, maxMemberIDRunes) || seen[*row.UserID] ||
+			row.Name == nil || !displayValue(*row.Name, 128, true) {
+			return nil, ErrProtocol
+		}
+		seen[*row.UserID] = true
+		leaders = append(leaders, Leader{UserID: *row.UserID, Name: *row.Name})
+	}
+	return leaders, nil
+}
+
 type wireDepartment struct {
-	ID       *string `json:"id"`
-	Name     *string `json:"name"`
-	ParentID *string `json:"parent_id"`
+	Leaders  json.RawMessage `json:"leaders"`
+	ID       *string         `json:"id"`
+	Name     *string         `json:"name"`
+	ParentID *string         `json:"parent_id"`
 }
 
 func (response wireListPage) snapshot() wireSnapshot {
@@ -291,8 +319,13 @@ func validateSnapshot(response wireSnapshot, validation snapshotValidation) (Sna
 			return Snapshot{}, ErrProtocol
 		}
 		seenDepartmentIDs[*decoded.ID] = struct{}{}
+		leaders, err := validateLeaders(decoded.Leaders, validation.options.IncludeDepartmentLeaders)
+		if err != nil {
+			return Snapshot{}, err
+		}
 		departments = append(departments, Department{
-			ID: *decoded.ID, Name: *decoded.Name, ParentID: cloneStringPointer(decoded.ParentID),
+			Leaders: leaders,
+			ID:      *decoded.ID, Name: *decoded.Name, ParentID: cloneStringPointer(decoded.ParentID),
 		})
 	}
 	byID := make(map[string]*Department, len(departments))
