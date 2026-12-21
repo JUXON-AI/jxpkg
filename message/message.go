@@ -12,10 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-// Files contains the explicit PostgreSQL migration and BoardUI source components.
+// Files contains the explicit PostgreSQL migration for service-owned message tables.
 // Applications supply an active identity view and install the schema themselves.
 //
-//go:embed schema.sql web/*
+//go:embed schema.sql
 var Files embed.FS
 
 var (
