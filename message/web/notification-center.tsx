@@ -123,22 +123,14 @@ export function NotificationCenter({
   const localize = useTemplateCopy();
   const active = tabs.find((entry) => entry.id === tab)!;
   const empty = notifications.length === 0;
+  const retry = failed && (
+    <Button size="small" variant="secondary" leadingIcon={RiRefreshLine} onClick={onRefresh} disabled={refreshing}>
+      重试
+    </Button>
+  );
   return localize(
     <section ref={ref} aria-label={title} className={cx("flex min-w-0 flex-col gap-4", className)} {...props}>
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-title-1-medium text-text-primary">{title}</h1>
-        <Button
-          variant="ghost"
-          size="small"
-          leadingIcon={RiRefreshLine}
-          onClick={onRefresh}
-          disabled={refreshing}
-          aria-label="刷新消息"
-          className="text-text-secondary"
-        >
-          {refreshing ? "刷新中" : "刷新"}
-        </Button>
-      </div>
+      <h1 className="text-title-1-medium text-text-primary">{title}</h1>
       <Tabs
         selectedKey={tab}
         onSelectionChange={(key) => onTabChange(key as NotificationCenterTab)}
@@ -181,11 +173,7 @@ export function NotificationCenter({
                   {failed ? "请检查网络连接后重试。" : onFirstPage ? "返回第一页查看最新消息。" : emptyHints?.[tab] ?? active.hint}
                 </p>
               </div>
-              {failed ? (
-                <Button size="small" variant="secondary" leadingIcon={RiRefreshLine} onClick={onRefresh} disabled={refreshing}>
-                  重新加载
-                </Button>
-              ) : onFirstPage || tab !== "all" ? (
+              {failed ? retry : onFirstPage || tab !== "all" ? (
                 <Button size="small" variant="secondary" leadingIcon={RiArrowLeftLine} onClick={onFirstPage ?? (() => onTabChange("all"))}>
                   {onFirstPage ? "返回第一页" : "查看全部消息"}
                 </Button>
@@ -193,7 +181,12 @@ export function NotificationCenter({
             </div>
           ) : (
             <>
-              {failed && <p role="alert" className="pt-4 text-body-regular text-text-error-primary">刷新失败，当前显示上次加载的消息。</p>}
+              {failed && (
+                <div role="alert" className="flex flex-wrap items-center gap-3 pt-4">
+                  <p className="text-body-regular text-text-error-primary">加载失败，当前显示上次加载的消息。</p>
+                  {retry}
+                </div>
+              )}
               {notifications.map((item, index) => (
                 <div key={item.id}>
                   {notifications[index - 1]?.group !== item.group && (
