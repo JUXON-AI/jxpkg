@@ -11,14 +11,10 @@ WZWX、MCPHub 和 OA 可以在各自数据库、账号和权限体系内使用�
 
 定向消息在事务内批量写入收件人，全体公告首次阅读时写入回执。未读数和列表均按有效期、账号可见范围及已读记录查询。筛选后按可见时间和消息 ID 进行游标翻页。单个请求的大小由宿主限制。
 
-## Web 接入
+## 服务接入边界
 
-`web/` 提供 React 19 源码，随 Go 模块一起版本化。运行 `go mod vendor` 后将前端别名 `@jx-message` 指向 `vendor/github.com/JUXON-AI/jxpkg/message/web`，同时把该目录加入 Tailwind 4 的 `@source` 和前端容器构建上下文。独立 Web 项目也可固定相同版本取得该目录。使用宿主已有的 BoardUI 主题与源码别名 `@/components`、`@/utils`，依赖 React Query 5、Remix Icon 4 及 BoardUI 的按钮、头像、Chip、弹窗、Tabs、Skeleton、表单、Popover 和 template-copy。
-
-- 在 QueryClientProvider 下提供 `client.ts` 的 MessageProvider，按 MessageClient 接口注入查询、已读、发布请求、缓存键、日期、变量名称和页面跳转。缓存键应隔离当前服务、用户及租户，切换用户时重置组件状态。
-- 导航栏调用 `useMessages(uin, "unread")`，将同一计数传给 MessagePreview 和 Inbox。铃铛展开时才查未读列表，显示最近三条。详情 action 由宿主根据允许的事件类型映射到受保护的页面或对话框。
-- 管理端可挂载 MessageComposer 和 SentMessages。UI 权限判断不能代替后端鉴权。
+本包只提供后端投递、查询、回执和 PostgreSQL 建表脚本。服务负责鉴权和业务事件映射。收件箱界面、轮询与重试策略由各应用自行维护。
 
 ## 验证
 
-`go test -race ./message` 运行输入、权限和渲染测试。将 JX_MESSAGE_TEST_DSN 指向一次性回环 PostgreSQL 的空白 *_test 数据库后，还会在回滚事务里验证群发、幂等、定向事件和跨用户隔离。Web 由接入服务在实际 BoardUI 主题和接口环境中验证。
+`go test -race ./message` 运行输入、权限和渲染测试。将 JX_MESSAGE_TEST_DSN 指向一次性回环 PostgreSQL 的空白 *_test 数据库后，还会在回滚事务里验证群发、幂等、定向事件和跨用户隔离。
