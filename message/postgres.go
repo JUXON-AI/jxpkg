@@ -67,10 +67,20 @@ func renderMessage[I ~string](t Template[I], vars map[string]string) (string, st
 
 // Publish sends a manual template after the host has verified the publisher role.
 func Publish[I ~string](db *gorm.DB, actor Principal, in Publication[I]) (Receipt[I], error) {
+	return PublishWithReference(db, actor, in, "")
+}
+
+// PublishWithReference atomically attaches a host-provided resource reference to
+// a template publication. It is included in replay checks. The host must authorize
+// access to that resource separately. An empty reference is equivalent to Publish.
+func PublishWithReference[I ~string](db *gorm.DB, actor Principal, in Publication[I], reference string) (Receipt[I], error) {
 	if !actor.CanPublish || actor.UIN <= 0 || actor.Issuer == "" || actor.Subject == "" {
 		return Receipt[I]{}, ErrDenied
 	}
-	return publish(db, actor, in, "", "")
+	if len(reference) > 255 || !utf8.ValidString(reference) || strings.IndexByte(reference, 0) >= 0 {
+		return Receipt[I]{}, ErrInvalid
+	}
+	return publish(db, actor, in, "", reference)
 }
 
 // Event is a server-generated notification to a single owner. Key is unique
